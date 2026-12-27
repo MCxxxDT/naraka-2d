@@ -304,6 +304,7 @@ class GameApp:
             if polled.report_path:
                 self._latest_report_path = polled.report_path
 
+        deep_ai_active = isinstance(opp, Fair200msPPOAgent)
         ai_label = (
             f"征神首领 · {self.showdown.current_stage.boss_name}"
             if self.game_mode == GameMode.SHOWDOWN_PVE
@@ -313,6 +314,8 @@ class GameApp:
                 else AI_MODE_LABELS[self.ai_mode]
             )
         )
+        if deep_ai_active and not opp.model_loaded:
+            ai_label += " · 模型未加载(启发式)"
         return TelemetrySnapshot(
             ai_mode=self.ai_mode,
             ai_label=ai_label,
@@ -321,7 +324,8 @@ class GameApp:
             detected_style_idx=top_idx,
             counter_tactic_label=opp.get_counter_tactic_label(),
             action_probs=opp.get_action_probs(),
-            dda_enabled=self.dda_enabled and self.ai_mode == AIMode.FAIR_200MS_PPO,
+            dda_enabled=self.dda_enabled and deep_ai_active,
+            deep_ai_active=deep_ai_active,
             dda_level=dda_lvl,
             dda_label=dda_label,
             spectator_mode=self.spectator_mode,

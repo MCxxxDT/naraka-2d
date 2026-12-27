@@ -333,6 +333,7 @@ class TelemetrySnapshot:
     counter_tactic_label: str = "均衡立回观察"
     action_probs: Tuple[Tuple[str, float], ...] = ()
     dda_enabled: bool = True
+    deep_ai_active: bool = True  # False when opponent is FSM/cheat (GRU+DDA panels idle)
     dda_level: float = 0.5
     dda_label: str = "均衡对弈"
     spectator_mode: bool = False

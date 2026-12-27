@@ -6,7 +6,9 @@ Contains zero simulation logic: every effect is derived from snapshot fields and
 
 from __future__ import annotations
 
+import glob
 import math
+import os
 import random
 from collections import deque
 from typing import Deque, Dict, List, Optional, Sequence, Tuple
@@ -73,12 +75,32 @@ Point = Tuple[float, float]
 # ---------------------------------------------------------------------------
 _UI_FONT_NAMES = (
     "microsoftyahei", "microsoftyaheiui", "simhei", "dengxian", "notosanssc", "notosanscjksc",
-    "wenquanyimicrohei", "pingfangsc", "heitisc", "arialunicodems", "simsun",
+    "notosanscjk", "sourcehansanssc", "wenquanyimicrohei", "pingfangsc", "heitisc",
+    "arialunicodems", "simsun",
 )
 _BRUSH_FONT_NAMES = (
     "kaiti", "simkai", "stkaiti", "fangsong", "stfangsong", "notoserifsc", "notoserifcjksc",
-    "microsoftyahei", "simhei", "simsun",
+    "notoserifcjk", "microsoftyahei", "simhei", "simsun",
 )
+# Direct font-file fallbacks for systems where pygame's name matching misses
+# installed CJK fonts (e.g. Linux Noto Sans CJK .ttc collections).
+_FONT_FILE_GLOBS = {
+    "ui": (
+        "/usr/share/fonts/**/NotoSansCJK*.ttc",
+        "/usr/share/fonts/**/NotoSansSC*.otf",
+        "/usr/share/fonts/**/wqy-*.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+    ),
+    "brush": (
+        "/usr/share/fonts/**/NotoSerifCJK*.ttc",
+        "/usr/share/fonts/**/NotoSansCJK*.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "C:/Windows/Fonts/simkai.ttf",
+        "C:/Windows/Fonts/msyh.ttc",
+    ),
+}
 _font_path_cache: Dict[str, Optional[str]] = {}
 _font_cache: Dict[Tuple[str, int, bool], pygame.font.Font] = {}
 
@@ -96,6 +118,13 @@ def find_cjk_font_path(kind: str = "ui") -> Optional[str]:
             path = None
         if path:
             break
+    if not path:
+        for pattern in _FONT_FILE_GLOBS.get(kind, _FONT_FILE_GLOBS["ui"]):
+            hits = sorted(glob.glob(pattern, recursive=True))
+            hits = [h for h in hits if os.path.isfile(h)]
+            if hits:
+                path = hits[0]
+                break
     _font_path_cache[kind] = path
     return path
 
@@ -1117,6 +1146,8 @@ class InkRenderer:
         for c in self.callouts:
             if abs(c.x - x) < 90 and abs(c.y - y) < 40:
                 y -= 38
+        # Re-clamp after stacking so big pop-in text never clips off the top.
+        y = clamp(y, 110, ARENA_HEIGHT - 40)
         self.callouts.append(Callout(text, x, y - 30, color, size, life, outline))
 
     def _on_event(self, ev: CombatEvent, arena: ArenaSnapshot) -> None:
@@ -1973,7 +2004,8 @@ class InkRenderer:
 
         # --- GRU playstyle ---
         r = pygame.Rect(X, 192, W, 148)
-        self._card(out, r, "GRU 玩家流派实时识别", C["p1_accent"])
+        gru_title = "GRU 玩家流派实时识别" if tel.deep_ai_active else "GRU 流派识别（PPO 对手时启用）"
+        self._card(out, r, gru_title, C["p1_accent"] if tel.deep_ai_active else C["ink_light"])
         probs = list(tel.style_probs) + [0.0] * 4
         top = int(clamp(tel.detected_style_idx, 0, 3))
         for k in range(4):
@@ -2010,7 +2042,8 @@ class InkRenderer:
 
         # --- DDA slider ---
         r = pygame.Rect(X, 468, W, 92)
-        self._card(out, r, "DDA 智能调难", C["dodge_gold"])
+        dda_title = "DDA 智能调难" if tel.deep_ai_active else "DDA 调难（PPO 对手时启用）"
+        self._card(out, r, dda_title, C["dodge_gold"] if tel.deep_ai_active else C["ink_light"])
         ob = pygame.Rect(r.right - 62, r.y + 6, 52, 20)
         pygame.draw.rect(out, C["hp_green"] if tel.dda_enabled else C["ink_light"], ob, border_radius=10)
         self.text(out, "ON" if tel.dda_enabled else "OFF", 12, C["paper_card"], ob.center, "center", "ui", True)

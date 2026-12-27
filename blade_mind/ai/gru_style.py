@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from collections import deque
 from pathlib import Path
 from typing import Deque, Optional, Tuple
@@ -11,7 +12,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from blade_mind.core.config import GRU_FEAT_DIM, GRU_SEQ_LEN, NUM_STYLES
+from blade_mind.core.config import GRU_FEAT_DIM, GRU_SEQ_LEN, NUM_STYLES, resolve_project_path
 from blade_mind.core.features import extract_gru_step_features
 from blade_mind.core.types import FighterSnapshot, FighterState
 
@@ -84,8 +85,9 @@ class OnlineStyleClassifier:
             self.load(model_path)
 
     def load(self, model_path: str | Path) -> bool:
-        path = Path(model_path)
+        path = resolve_project_path(model_path)
         if not path.is_file():
+            print(f"[naraka-2d] WARNING: GRU model not found: {path}", file=sys.stderr)
             self._model = None
             self.model_loaded = False
             return False

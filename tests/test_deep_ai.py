@@ -89,3 +89,13 @@ def test_fair_200ms_ppo_agent_respects_fair_delay_and_legality() -> None:
     assert isinstance(label, str) and len(label) > 0
     assert delay_ms >= 200
     assert len(agent.get_style_probs()) == 4
+
+
+def test_models_load_regardless_of_working_directory(tmp_path, monkeypatch) -> None:
+    """Regression: relative models/*.pt paths must resolve against the repo
+    root, not the CWD, so launching from elsewhere never silently degrades
+    the 200ms PPO+GRU AI to the heuristic fallback."""
+    monkeypatch.chdir(tmp_path)
+    agent = Fair200msPPOAgent(seed=11)  # default relative model paths
+    assert agent.model_loaded, "PPO checkpoint failed to load from foreign CWD"
+    assert agent.style_classifier.model_loaded, "GRU checkpoint failed to load from foreign CWD"
