@@ -9,8 +9,11 @@ from blade_mind.core.config import (
     AWAKEN_DODGE_COST_MULT,
     AWAKEN_SPEED_MULT,
     AWAKEN_STAMINA_REGEN_MULT,
+    BLADE_SHRINE_DMG_MULT,
+    BLADE_SHRINE_STAMINA_MULT,
     BLUE_1,
     BLUE_2,
+    BLUE_ARMOR_CHIP_RATIO,
     DODGE_IFRAME_TICKS,
     DODGE_STAMINA_COST,
     EXECUTION_SPEC,
@@ -79,6 +82,7 @@ class Fighter:
         self.aegis_broken_ticks: int = 0
         self.post_grapple_blue_ticks: int = 0
         self.post_grapple_buff_active: bool = False
+        self.shrine_ticks: int = 0
         self.souljades: List[str] = []
 
         self.parry_active: bool = False
@@ -151,7 +155,7 @@ class Fighter:
         self.combo_step = 0
 
         self.grapple_cd = 0
-        self.grapple_charges = GRAPPLE_MAX_CHARGES
+        self.grapple_charges = self.grapple_max_charges
         self.grapple_recharge_ticks = 0
         self.break_cd = 0
         self.awakened_ticks = 0
@@ -175,6 +179,7 @@ class Fighter:
         self.aegis_broken_ticks = 0
         self.post_grapple_blue_ticks = 0
         self.post_grapple_buff_active = False
+        self.shrine_ticks = 0
 
         self.parry_active = False
         self.parry_recovery = False
@@ -196,19 +201,32 @@ class Fighter:
         self.grapple_retract_ticks = 0
 
     @property
+    def grapple_max_charges(self) -> int:
+        return GRAPPLE_MAX_CHARGES + (1 if self.has_jade("pojun") else 0)
+
+    @property
+    def blue_armor_chip_ratio(self) -> float:
+        return 0.18 if self.has_jade("jingang") else BLUE_ARMOR_CHIP_RATIO
+
+    @property
     def speed_mult(self) -> float:
         return AWAKEN_SPEED_MULT if self.awakened_ticks > 0 else 1.0
 
     @property
     def dmg_mult(self) -> float:
         m = AWAKEN_DMG_MULT if self.awakened_ticks > 0 else 1.0
+        if self.shrine_ticks > 0:
+            m *= BLADE_SHRINE_DMG_MULT
         if self.post_grapple_blue_ticks > 0 or self.post_grapple_buff_active:
             m *= 1.25
         return m
 
     @property
     def stamina_regen_mult(self) -> float:
-        return AWAKEN_STAMINA_REGEN_MULT if self.awakened_ticks > 0 else 1.0
+        m = AWAKEN_STAMINA_REGEN_MULT if self.awakened_ticks > 0 else 1.0
+        if self.shrine_ticks > 0:
+            m *= BLADE_SHRINE_STAMINA_MULT
+        return m
 
     @property
     def dodge_cost(self) -> float:
@@ -248,6 +266,21 @@ class Fighter:
         if st == FighterState.WHITE_2:
             return WHITE_2
         if st == FighterState.WHITE_3:
+            if self.has_jade("lianhuan"):
+                return AttackSpec(
+                    startup=WHITE_3.startup,
+                    active=WHITE_3.active,
+                    recovery=WHITE_3.recovery,
+                    range_px=WHITE_3.range_px,
+                    arc_deg=WHITE_3.arc_deg,
+                    lunge_speed=WHITE_3.lunge_speed,
+                    damage=WHITE_3.damage * 1.30,
+                    hitstun=WHITE_3.hitstun,
+                    knockback_px=WHITE_3.knockback_px,
+                    is_blue=True,
+                    stamina_cost=WHITE_3.stamina_cost,
+                    aegis_damage=WHITE_3.aegis_damage * 1.30,
+                )
             return WHITE_3
         if st == FighterState.BLUE_RELEASE_1:
             return BLUE_1
@@ -358,4 +391,5 @@ class Fighter:
             floor_cd=self.floor_cd,
             post_grapple_blue_ticks=self.post_grapple_blue_ticks,
             souljades=tuple(self.souljades),
+            shrine_ticks=self.shrine_ticks,
         )

@@ -1,10 +1,10 @@
-"""4-Floor Sunset Pavilion (落日武阁) architectural map topology, stealth bamboo, walls & portals."""
+"""6-Floor Sunset Pavilion (落日武阁) architectural map topology, stealth bamboo, walls, shrines & portals."""
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Dict, Optional, Sequence, Tuple
+from typing import Dict, Optional, Tuple
 
 from blade_mind.core.config import ARENA_CENTER, ARENA_RADIUS
 
@@ -66,11 +66,21 @@ class FloorLayout:
     bamboos: Tuple[BambooZone, ...]
     portals: Tuple[FloorPortal, ...]
     bloom_spawn: Optional[Tuple[float, float]] = None
+    shrine_spawn: Optional[Tuple[float, float]] = None
     theme_tint: Tuple[int, int, int] = (244, 239, 230)
+    pillar_kind: str = "stone"              # "stone", "lacquer", "lion"
+    spawn_p0: Tuple[float, float] = (250.0, 390.0)
+    spawn_p1: Tuple[float, float] = (710.0, 390.0)
 
 
 # ---------------------------------------------------------------------------
-# 落日武阁 · 4-Floor Architecture (0F Courtyard -> 1F Hall -> 2F Gallery -> 3F Cloud Terrace)
+# 落日武阁 · 6-Floor Spacious Architecture
+#   0F 竹林庭院 (circle r=540, 1080px diameter!)
+#   1F 阁楼正厅 (1080x800 hall)
+#   2F 雕花雅阁 (1000x740 gallery)
+#   3F 观澜回廊 (1140x580 long bridge corridor)
+#   4F 陨星演武场 (1020x820 spacious duel ground)
+#   5F 飞檐天台 (920x720 cloud-sea summit)
 # ---------------------------------------------------------------------------
 FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
     0: FloorLayout(
@@ -80,52 +90,56 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
         shape="circle",
         bounds=(ARENA_CENTER[0], ARENA_CENTER[1], ARENA_RADIUS, ARENA_RADIUS),
         pillars=(
-            (336.0, 260.0, 26.0),
-            (624.0, 260.0, 26.0),
-            (336.0, 494.0, 26.0),
-            (624.0, 494.0, 26.0),
+            (260.0, 160.0, 28.0),
+            (700.0, 160.0, 28.0),
+            (260.0, 560.0, 28.0),
+            (700.0, 560.0, 28.0),
         ),
         walls=(
             # Northern Pavilion Facade flanking the Grand Gate
-            WallRect(340.0, 118.0, 92.0, 20.0, "阁墙"),
-            WallRect(528.0, 118.0, 92.0, 20.0, "阁墙"),
+            WallRect(310.0, -138.0, 114.0, 22.0, "阁墙"),
+            WallRect(536.0, -138.0, 114.0, 22.0, "阁墙"),
         ),
         bamboos=(
-            BambooZone(242.0, 382.0, 56.0),
-            BambooZone(718.0, 382.0, 56.0),
+            BambooZone(95.0, 360.0, 68.0),
+            BambooZone(865.0, 360.0, 68.0),
         ),
         portals=(
             FloorPortal(
                 portal_id="gate_0_to_1",
                 label="落日阁大门 → 1F",
                 x=480.0,
-                y=126.0,
-                radius=34.0,
+                y=-126.0,
+                radius=40.0,
                 target_floor=1,
                 dest_x=480.0,
-                dest_y=528.0,
+                dest_y=640.0,
                 kind="door",
             ),
         ),
-        bloom_spawn=(480.0, 588.0),
+        bloom_spawn=(480.0, 770.0),
+        shrine_spawn=(480.0, 115.0),
         theme_tint=(244, 239, 230),
+        pillar_kind="stone",
+        spawn_p0=(250.0, 390.0),
+        spawn_p1=(710.0, 390.0),
     ),
     1: FloorLayout(
         floor_id=1,
         name_cn="一层 · 阁楼正厅",
         short_tag="一层",
         shape="rect",
-        bounds=(160.0, 125.0, 640.0, 485.0),
+        bounds=(-60.0, -40.0, 1080.0, 800.0),
         pillars=(
-            (310.0, 250.0, 24.0),
-            (650.0, 250.0, 24.0),
-            (310.0, 480.0, 24.0),
-            (650.0, 480.0, 24.0),
+            (180.0, 150.0, 26.0),
+            (780.0, 150.0, 26.0),
+            (180.0, 570.0, 26.0),
+            (780.0, 570.0, 26.0),
         ),
         walls=(
-            # Central ink-painted folding screen & side partition
-            WallRect(410.0, 344.0, 140.0, 24.0, "山水屏风"),
-            WallRect(218.0, 344.0, 74.0, 22.0, "雕花隔断"),
+            # Twin ink-painted folding screens leaving wide central & flank dodge lanes
+            WallRect(390.0, 195.0, 180.0, 24.0, "山水屏风"),
+            WallRect(390.0, 505.0, 180.0, 24.0, "雕花隔断"),
         ),
         bamboos=(),
         portals=(
@@ -133,128 +147,248 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
                 portal_id="door_1_to_0",
                 label="正门 → 庭院",
                 x=480.0,
-                y=588.0,
-                radius=34.0,
+                y=720.0,
+                radius=38.0,
                 target_floor=0,
                 dest_x=480.0,
-                dest_y=188.0,
+                dest_y=-40.0,
                 kind="door",
             ),
             FloorPortal(
                 portal_id="stairs_1_to_2",
                 label="东旋梯 ↑ 2F",
-                x=748.0,
-                y=182.0,
-                radius=34.0,
+                x=955.0,
+                y=40.0,
+                radius=38.0,
                 target_floor=2,
-                dest_x=662.0,
-                dest_y=236.0,
+                dest_x=840.0,
+                dest_y=120.0,
                 kind="stairs",
             ),
         ),
         bloom_spawn=None,
+        shrine_spawn=(480.0, 360.0),
         theme_tint=(238, 231, 218),
+        pillar_kind="lacquer",
+        spawn_p0=(220.0, 360.0),
+        spawn_p1=(740.0, 360.0),
     ),
     2: FloorLayout(
         floor_id=2,
         name_cn="二层 · 雕花雅阁",
         short_tag="二层",
         shape="rect",
-        bounds=(190.0, 145.0, 580.0, 440.0),
+        bounds=(-20.0, -10.0, 1000.0, 740.0),
         pillars=(
-            (360.0, 275.0, 22.0),
-            (600.0, 275.0, 22.0),
-            (480.0, 465.0, 22.0),
+            (250.0, 190.0, 24.0),
+            (710.0, 190.0, 24.0),
+            (480.0, 530.0, 24.0),
         ),
         walls=(
-            WallRect(320.0, 355.0, 110.0, 22.0, "长案"),
-            WallRect(530.0, 355.0, 110.0, 22.0, "长案"),
+            WallRect(140.0, 348.0, 150.0, 24.0, "长案"),
+            WallRect(670.0, 348.0, 150.0, 24.0, "长案"),
         ),
         bamboos=(),
         portals=(
             FloorPortal(
                 portal_id="stairs_2_to_1",
                 label="东旋梯 ↓ 1F",
-                x=724.0,
-                y=198.0,
-                radius=32.0,
+                x=915.0,
+                y=52.0,
+                radius=36.0,
                 target_floor=1,
-                dest_x=676.0,
-                dest_y=232.0,
+                dest_x=860.0,
+                dest_y=115.0,
                 kind="stairs",
             ),
             FloorPortal(
                 portal_id="stairs_2_to_3",
                 label="西云梯 ↑ 3F",
-                x=236.0,
-                y=198.0,
-                radius=32.0,
+                x=45.0,
+                y=52.0,
+                radius=36.0,
                 target_floor=3,
-                dest_x=312.0,
-                dest_y=252.0,
+                dest_x=60.0,
+                dest_y=180.0,
                 kind="stairs",
             ),
             FloorPortal(
                 portal_id="window_2_to_0",
                 label="南窗跃下 ↓ 庭院",
                 x=480.0,
-                y=564.0,
-                radius=30.0,
+                y=690.0,
+                radius=36.0,
                 target_floor=0,
                 dest_x=480.0,
-                dest_y=230.0,
+                dest_y=40.0,
                 kind="window_drop",
             ),
         ),
-        bloom_spawn=(480.0, 215.0),
+        bloom_spawn=(480.0, 95.0),
+        shrine_spawn=None,
         theme_tint=(234, 228, 219),
+        pillar_kind="lacquer",
+        spawn_p0=(220.0, 400.0),
+        spawn_p1=(740.0, 400.0),
     ),
     3: FloorLayout(
         floor_id=3,
-        name_cn="三层 · 飞檐天台",
+        name_cn="三层 · 观澜回廊",
+        short_tag="回廊",
+        shape="rect",
+        bounds=(-90.0, 70.0, 1140.0, 580.0),
+        pillars=(
+            (190.0, 230.0, 24.0),
+            (480.0, 480.0, 24.0),
+            (770.0, 230.0, 24.0),
+        ),
+        walls=(
+            WallRect(310.0, 348.0, 110.0, 22.0, "回廊屏风"),
+            WallRect(540.0, 348.0, 110.0, 22.0, "回廊屏风"),
+        ),
+        bamboos=(
+            BambooZone(30.0, 490.0, 62.0),
+            BambooZone(930.0, 210.0, 62.0),
+        ),
+        portals=(
+            FloorPortal(
+                portal_id="stairs_3_to_2",
+                label="西云梯 ↓ 2F",
+                x=-26.0,
+                y=140.0,
+                radius=36.0,
+                target_floor=2,
+                dest_x=130.0,
+                dest_y=120.0,
+                kind="stairs",
+            ),
+            FloorPortal(
+                portal_id="bridge_3_to_4",
+                label="东虹桥 ↑ 4F",
+                x=985.0,
+                y=575.0,
+                radius=36.0,
+                target_floor=4,
+                dest_x=120.0,
+                dest_y=640.0,
+                kind="stairs",
+            ),
+        ),
+        bloom_spawn=(480.0, 585.0),
+        shrine_spawn=(480.0, 145.0),
+        theme_tint=(226, 236, 234),
+        pillar_kind="lacquer",
+        spawn_p0=(180.0, 360.0),
+        spawn_p1=(780.0, 360.0),
+    ),
+    4: FloorLayout(
+        floor_id=4,
+        name_cn="四层 · 陨星演武场",
+        short_tag="演武",
+        shape="rect",
+        bounds=(-30.0, -50.0, 1020.0, 820.0),
+        pillars=(
+            (200.0, 160.0, 28.0),
+            (760.0, 160.0, 28.0),
+            (200.0, 560.0, 28.0),
+            (760.0, 560.0, 28.0),
+        ),
+        walls=(
+            WallRect(410.0, 115.0, 140.0, 22.0, "断壁"),
+            WallRect(410.0, 585.0, 140.0, 22.0, "断壁"),
+        ),
+        bamboos=(),
+        portals=(
+            FloorPortal(
+                portal_id="bridge_4_to_3",
+                label="西虹桥 ↓ 3F",
+                x=35.0,
+                y=705.0,
+                radius=36.0,
+                target_floor=3,
+                dest_x=880.0,
+                dest_y=520.0,
+                kind="stairs",
+            ),
+            FloorPortal(
+                portal_id="ladder_4_to_5",
+                label="北云梯 ↑ 5F",
+                x=480.0,
+                y=12.0,
+                radius=38.0,
+                target_floor=5,
+                dest_x=180.0,
+                dest_y=115.0,
+                kind="stairs",
+            ),
+        ),
+        bloom_spawn=None,
+        shrine_spawn=(480.0, 360.0),
+        theme_tint=(242, 232, 222),
+        pillar_kind="stone",
+        spawn_p0=(210.0, 360.0),
+        spawn_p1=(750.0, 360.0),
+    ),
+    5: FloorLayout(
+        floor_id=5,
+        name_cn="五层 · 飞檐天台",
         short_tag="天台",
         shape="rect",
-        bounds=(210.0, 155.0, 540.0, 410.0),
+        bounds=(20.0, 0.0, 920.0, 720.0),
         pillars=(
-            (370.0, 360.0, 25.0),
-            (590.0, 360.0, 25.0),
+            (270.0, 360.0, 28.0),
+            (690.0, 360.0, 28.0),
         ),
         walls=(),
         bamboos=(),
         portals=(
             FloorPortal(
-                portal_id="stairs_3_to_2",
-                label="西云梯 ↓ 2F",
-                x=254.0,
-                y=205.0,
-                radius=32.0,
-                target_floor=2,
-                dest_x=302.0,
-                dest_y=244.0,
+                portal_id="ladder_5_to_4",
+                label="西云梯 ↓ 4F",
+                x=84.0,
+                y=64.0,
+                radius=36.0,
+                target_floor=4,
+                dest_x=480.0,
+                dest_y=110.0,
                 kind="stairs",
             ),
             FloorPortal(
-                portal_id="eave_3_to_0",
+                portal_id="eave_5_to_0",
                 label="飞檐纵跃 ↓ 庭院",
                 x=480.0,
-                y=544.0,
-                radius=30.0,
+                y=680.0,
+                radius=36.0,
                 target_floor=0,
                 dest_x=480.0,
-                dest_y=280.0,
+                dest_y=180.0,
                 kind="window_drop",
             ),
         ),
         bloom_spawn=None,
-        theme_tint=(240, 242, 245),
+        shrine_spawn=None,
+        theme_tint=(238, 242, 248),
+        pillar_kind="lion",
+        spawn_p0=(160.0, 360.0),
+        spawn_p1=(800.0, 360.0),
     ),
 }
 
-FLOOR_NAMES_CN: Tuple[str, ...] = tuple(FLOOR_LAYOUTS[i].name_cn for i in range(4))
+NUM_FLOORS: int = len(FLOOR_LAYOUTS)
+FLOOR_NAMES_CN: Tuple[str, ...] = tuple(FLOOR_LAYOUTS[i].name_cn for i in range(NUM_FLOORS))
 
 
 def get_floor_layout(floor_id: int) -> FloorLayout:
     return FLOOR_LAYOUTS.get(int(floor_id), FLOOR_LAYOUTS[0])
+
+
+def get_floor_world_rect(floor_id: int) -> Tuple[float, float, float, float]:
+    """Return (min_x, min_y, width, height) enclosing the floor geometry."""
+    layout = get_floor_layout(floor_id)
+    if layout.shape == "circle":
+        cx, cy, r, _ = layout.bounds
+        return (cx - r, cy - r, r * 2.0, r * 2.0)
+    return layout.bounds
 
 
 def segment_intersects_rect(
@@ -304,7 +438,6 @@ def push_circle_out_of_rect(
     if dist_sq >= radius * radius:
         return x, y
     if dist_sq < 1e-8:
-        # Center inside rect -> push out nearest side
         left_pen = x - rect.x
         right_pen = rect.x + rect.w - x
         top_pen = y - rect.y
@@ -349,15 +482,13 @@ def is_in_bamboo(x: float, y: float, floor_id: int) -> bool:
 
 
 def find_portal_toward_floor(cur_floor: int, target_floor: int) -> Optional[FloorPortal]:
-    """Return the portal on `cur_floor` that moves closer to `target_floor` (BFS 1-step)."""
+    """Return the portal on `cur_floor` that moves closer to `target_floor`."""
     if cur_floor == target_floor:
         return None
     layout = get_floor_layout(cur_floor)
-    # Direct link first
     for p in layout.portals:
         if p.target_floor == target_floor:
             return p
-    # Otherwise step up (+1) or down (-1)
     want_step = cur_floor + 1 if target_floor > cur_floor else cur_floor - 1
     for p in layout.portals:
         if p.target_floor == want_step:

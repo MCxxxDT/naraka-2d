@@ -1,4 +1,4 @@
-"""Showdown (征神之路) campaign progression, 6 Souljades, and 4-step Dojo tutorial."""
+"""Showdown (征神之路) 6-stage campaign, 9 Souljades, cross-stage boss adaptation & 4-step Dojo."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import random
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
-from blade_mind.core.types import CombatEvent, EventType, SouljadeSpec
+from blade_mind.ai.player_profile import PlayerHabitProfile
+from blade_mind.core.types import CombatEvent, EventType, RoundStats, SouljadeSpec
 
 SOULJADE_CATALOG: Tuple[SouljadeSpec, ...] = (
     SouljadeSpec(
@@ -24,6 +25,13 @@ SOULJADE_CATALOG: Tuple[SouljadeSpec, ...] = (
         detail="红光振刀成功立即回复 180 血量，处决伤害提升 +35%。",
     ),
     SouljadeSpec(
+        jade_id="lianhuan",
+        name="连环绝影",
+        rarity="金",
+        summary="白刃回精 · 三段重蓝",
+        detail="白刀命中立刻回复 10 精力，第三段蓝刀伤害与破罡 +30%。",
+    ),
+    SouljadeSpec(
         jade_id="youming",
         name="幽冥步",
         rarity="靛",
@@ -35,14 +43,21 @@ SOULJADE_CATALOG: Tuple[SouljadeSpec, ...] = (
         name="飞索绝影",
         rarity="靛",
         summary="飞索拉扯接必蓝反击",
-        detail="飞索命中目标或石柱后 3 秒内，下次攻击自带真·蓝霸体且伤害 +25%。",
+        detail="飞索命中目标、石柱或墙体后 3 秒内，下次攻击自带真·蓝霸体且伤害 +25%。",
     ),
     SouljadeSpec(
         jade_id="qingnang",
         name="青囊秘术",
         rarity="青",
         summary="极速凝血 · 补给翻倍",
-        detail="凝血丸读条时间减半（0.9秒）且每关额外携带 +2 颗凝血丸。",
+        detail="凝血丸读条时间减半（0.9 秒）且每关额外携带 +2 颗凝血丸。",
+    ),
+    SouljadeSpec(
+        jade_id="jingang",
+        name="金刚护体",
+        rarity="青",
+        summary="霸体减伤 · 韧性抗僵",
+        detail="真·蓝霸体吃白刀削血降至 18%，受击硬直缩短 20%。",
     ),
     SouljadeSpec(
         jade_id="fentian",
@@ -51,6 +66,13 @@ SOULJADE_CATALOG: Tuple[SouljadeSpec, ...] = (
         summary="怒气暴涨 · 无双延寿",
         detail="怒气获取效率 +50%，奥义觉醒时长延长至 12 秒。",
     ),
+    SouljadeSpec(
+        jade_id="pojun",
+        name="破军势",
+        rarity="赤",
+        summary="处决增伤 · 飞索增槽",
+        detail="对破罡或缴械目标伤害 +25%，飞索线轴上限提升至 4 根。",
+    ),
 )
 
 SOULJADE_BY_ID = {j.jade_id: j for j in SOULJADE_CATALOG}
@@ -58,11 +80,11 @@ SOULJADE_BY_ID = {j.jade_id: j for j in SOULJADE_CATALOG}
 
 @dataclass(frozen=True)
 class ShowdownStage:
-    stage_index: int        # 1..4
-    floor_id: int           # 0..3 climbing Sunset Pavilion!
+    stage_index: int        # 1..6
+    floor_id: int           # 0..5 climbing Sunset Pavilion!
     boss_name: str
     boss_title: str
-    ai_preset: str          # "blue_gamble" / "white_rush" / "parry_turtle" / "ppo"
+    ai_preset: str          # "blue_gamble" / "white_rush" / "parry_turtle" / "feint_master" / "balanced" / "ppo"
     boss_hp: float
     boss_aegis: float
     intro_line: str
@@ -85,9 +107,9 @@ SHOWDOWN_STAGES: Tuple[ShowdownStage, ...] = (
         boss_name="白影护法",
         boss_title="一层正厅 · 疾刃护法",
         ai_preset="white_rush",
-        boss_hp=940.0,
-        boss_aegis=300.0,
-        intro_line="狂风骤雨般的白刀连击——用「真·蓝霸体蓄力」顶住平A反斩！",
+        boss_hp=920.0,
+        boss_aegis=280.0,
+        intro_line="疾风白刃连击——善用「真·蓝霸体蓄力」顶住平 A 反斩，它会记住你的出招习惯！",
     ),
     ShowdownStage(
         stage_index=3,
@@ -95,44 +117,78 @@ SHOWDOWN_STAGES: Tuple[ShowdownStage, ...] = (
         boss_name="玄冥宗师",
         boss_title="二层雅阁 · 振刀宗师",
         ai_preset="parry_turtle",
-        boss_hp=1040.0,
-        boss_aegis=350.0,
-        intro_line="精于预判红振——善用「蓄转闪」骗出空振，或卡长案凝血回春！",
+        boss_hp=1000.0,
+        boss_aegis=320.0,
+        intro_line="精于预判红振——用「蓄转闪」骗出空振，或卡长案凝血回春！",
     ),
     ShowdownStage(
         stage_index=4,
         floor_id=3,
+        boss_name="青霜刺客",
+        boss_title="三层回廊 · 蓄转闪影",
+        ai_preset="feint_master",
+        boss_hp=1060.0,
+        boss_aegis=360.0,
+        intro_line="在狭长观澜回廊中游走骗振——善用回廊屏风与剑意碑争夺先手！",
+    ),
+    ShowdownStage(
+        stage_index=5,
+        floor_id=4,
+        boss_name="苍雷剑魁",
+        boss_title="四层演武场 · 习战剑魁",
+        ai_preset="balanced",
+        boss_hp=1140.0,
+        boss_aegis=400.0,
+        intro_line="已研读你前四关的战斗录像——针对你的习惯调整蓝霸、骗振与飞索策略！",
+    ),
+    ShowdownStage(
+        stage_index=6,
+        floor_id=5,
         boss_name="墨刃心魔",
-        boss_title="三层飞檐天台 · 200ms 公平深度 AI 终极首领",
+        boss_title="五层飞檐天台 · 200ms 公平深度 AI 终极首领",
         ai_preset="ppo",
-        boss_hp=1180.0,
-        boss_aegis=420.0,
-        intro_line="搭载 200ms 公平 PPO + GRU 流派反制，登顶落日阁的终极论剑！",
+        boss_hp=1260.0,
+        boss_aegis=460.0,
+        intro_line="搭载 200ms 公平 PPO + GRU 跨关记忆反制，登顶落日武阁的终极论剑！",
     ),
 )
 
 
 class ShowdownCampaign:
-    """Manages 4-stage Showdown (征神之路) ascent and Souljade 3-pick rewards."""
+    """Manages 6-stage Showdown (征神之路) ascent, 9 Souljades & adaptive boss memory."""
 
     def __init__(self, seed: Optional[int] = None) -> None:
         self._rng = random.Random(seed)
-        self.stage_idx: int = 0  # 0..3 -> SHOWDOWN_STAGES[stage_idx]
+        self.stage_idx: int = 0  # 0..5 -> SHOWDOWN_STAGES[stage_idx]
         self.owned_jades: List[str] = []
         self.current_choices: List[SouljadeSpec] = []
         self.completed: bool = False
+        self.habit_profile: PlayerHabitProfile = PlayerHabitProfile()
 
     def reset(self) -> ShowdownStage:
         self.stage_idx = 0
         self.owned_jades = []
         self.current_choices = []
         self.completed = False
+        self.habit_profile.reset()
         return self.current_stage
+
+    @property
+    def total_stages(self) -> int:
+        return len(SHOWDOWN_STAGES)
 
     @property
     def current_stage(self) -> ShowdownStage:
         idx = max(0, min(len(SHOWDOWN_STAGES) - 1, self.stage_idx))
         return SHOWDOWN_STAGES[idx]
+
+    def record_stage_clear(
+        self,
+        stats: RoundStats,
+        gru_style_probs: Optional[Sequence[float]] = None,
+    ) -> None:
+        """Fold the cleared stage's player telemetry into cross-stage boss scouting memory."""
+        self.habit_profile.ingest_round(stats, gru_style_probs=gru_style_probs, player_id=0)
 
     def roll_souljade_choices(self, k: int = 3) -> List[SouljadeSpec]:
         pool = [j for j in SOULJADE_CATALOG if j.jade_id not in self.owned_jades]

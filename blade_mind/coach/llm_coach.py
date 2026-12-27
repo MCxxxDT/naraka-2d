@@ -195,6 +195,10 @@ def _serialize_match_payload(summary: MatchSummary) -> Dict[str, Any]:
         "grapple_pillar_pulls": list(s.grapple_pillar_pulls),
         "break_f_uses": list(s.break_f_uses),
         "ult_v_uses": list(s.ult_v_uses),
+        "heals_completed": list(s.heals_completed),
+        "floor_transitions": list(s.floor_transitions),
+        "aegis_breaks": list(s.aegis_breaks),
+        "shrines_claimed": list(s.shrines_claimed),
         "key_moments": s.key_moments[:6],
     }
 

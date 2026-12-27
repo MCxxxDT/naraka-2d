@@ -384,6 +384,6 @@ def test_renderer_fps_budget_and_cjk_font():
     f = get_font(20)
     assert f.size("太刀论剑")[0] > 40
     # glyphs for CJK must be distinct from the missing-glyph tofu box
-    a = pygame.image.tostring(f.render("剑", True, (0, 0, 0)), "RGBA")
-    b = pygame.image.tostring(f.render("\uffff", True, (0, 0, 0)), "RGBA")
+    a = pygame.image.tobytes(f.render("剑", True, (0, 0, 0)), "RGBA")
+    b = pygame.image.tobytes(f.render("\uffff", True, (0, 0, 0)), "RGBA")
     assert a != b

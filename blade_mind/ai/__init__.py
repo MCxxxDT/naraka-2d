@@ -4,6 +4,7 @@ from blade_mind.ai.cheat_agent import Cheat0msAgent
 from blade_mind.ai.dda_controller import DDAController
 from blade_mind.ai.fsm_agent import STYLE_PRESET_LABELS, RuleFSMAgent
 from blade_mind.ai.gru_style import OnlineStyleClassifier, StyleGRUNet
+from blade_mind.ai.player_profile import PlayerHabitProfile
 from blade_mind.ai.ppo_agent import COMBAT_ACTION_NAMES_CN, BladeActorCritic, Fair200msPPOAgent
 
 __all__ = [
@@ -13,6 +14,7 @@ __all__ = [
     "DDAController",
     "Fair200msPPOAgent",
     "OnlineStyleClassifier",
+    "PlayerHabitProfile",
     "RuleFSMAgent",
     "STYLE_PRESET_LABELS",
     "StyleGRUNet",

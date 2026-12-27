@@ -1,4 +1,4 @@
-"""太刀论剑 · BLADE-MIND v2.0 — Full real-game 60 FPS entry point with menus, 4-floor Pavilion & Showdown."""
+"""太刀论剑 · BLADE-MIND v2.5 — Full real-game 60 FPS entry point with menus, spacious 6-floor Pavilion & adaptive Showdown."""
 
 from __future__ import annotations
 
@@ -37,7 +37,9 @@ from blade_mind.core.types import (
     ScreenState,
     TelemetrySnapshot,
 )
+from blade_mind.core.world_map import NUM_FLOORS
 from blade_mind.engine import CombatEngine, DojoTutorial, ShowdownCampaign
+from blade_mind.engine.showdown import SHOWDOWN_STAGES
 
 AI_MODE_LABELS: Dict[AIMode, str] = {
     AIMode.RULE_FSM: "传统规则 FSM (200ms)",
@@ -101,7 +103,7 @@ class GameApp:
         self.debug_overlay: bool = debug_overlay
         self.slow_motion: bool = slow_motion
         self.dda_enabled: bool = dda_enabled
-        self._start_floor: int = max(0, min(3, int(start_floor)))
+        self._start_floor: int = max(0, min(NUM_FLOORS - 1, int(start_floor)))
 
         # Sync pre-match setup screen defaults
         self.screens.setup_ai_mode = ai_mode
@@ -169,7 +171,7 @@ class GameApp:
         if ai_mode is not None:
             self.ai_mode = ai_mode
         if start_floor is not None:
-            self._start_floor = max(0, min(3, int(start_floor)))
+            self._start_floor = max(0, min(NUM_FLOORS - 1, int(start_floor)))
         if debug is not None:
             self.debug_overlay = debug
         if dda is not None:
@@ -177,6 +179,10 @@ class GameApp:
             fair = self._opponents[AIMode.FAIR_200MS_PPO]
             if isinstance(fair, Fair200msPPOAgent):
                 fair.set_dda_enabled(dda)
+        fair = self._opponents[AIMode.FAIR_200MS_PPO]
+        if isinstance(fair, Fair200msPPOAgent):
+            fair.set_habit_profile(None)
+            fair.reset_match()
         if spectator is not None:
             self.spectator_mode = spectator
         self.slow_motion = self.screens.default_slowmo
@@ -188,6 +194,10 @@ class GameApp:
         self.spectator_mode = False
         self.slow_motion = self.screens.default_slowmo
         self.showdown.reset()
+        fair = self._opponents[AIMode.FAIR_200MS_PPO]
+        if isinstance(fair, Fair200msPPOAgent):
+            fair.set_habit_profile(self.showdown.habit_profile)
+            fair.reset_match()
         self._load_showdown_stage()
         self.screen_state = ScreenState.IN_GAME
 
@@ -197,9 +207,17 @@ class GameApp:
         if st.ai_preset == "ppo":
             self.ai_mode = AIMode.FAIR_200MS_PPO
             self._custom_opponent = None
+            fair = self._opponents[AIMode.FAIR_200MS_PPO]
+            if isinstance(fair, Fair200msPPOAgent):
+                fair.set_habit_profile(self.showdown.habit_profile)
+                fair.reset_match()
         else:
             self.ai_mode = AIMode.RULE_FSM
-            self._custom_opponent = RuleFSMAgent(style=st.ai_preset, seed=600 + st.stage_index)
+            self._custom_opponent = RuleFSMAgent(
+                style=st.ai_preset,
+                seed=600 + st.stage_index,
+                habit_profile=self.showdown.habit_profile,
+            )
         self._arena = self.engine.reset(
             single_round=True,
             start_floor=st.floor_id,
@@ -241,11 +259,22 @@ class GameApp:
 
     def restart_match(self) -> None:
         if self.game_mode == GameMode.SHOWDOWN_PVE:
+            is_final_clear = (
+                self._arena.match_over
+                and self._arena.match_winner == 0
+                and self.showdown.stage_idx + 1 >= self.showdown.total_stages
+            )
+            if is_final_clear:
+                self.start_showdown_mode()
+                return
             self._load_showdown_stage()
             return
         if self.game_mode == GameMode.DOJO_TUTORIAL:
             self._load_dojo_step()
             return
+        fair = self._opponents[AIMode.FAIR_200MS_PPO]
+        if isinstance(fair, Fair200msPPOAgent):
+            fair.reset_match()
         self._arena = self.engine.reset(
             single_round=False,
             start_floor=self._start_floor,
@@ -337,9 +366,25 @@ class GameApp:
             latest_review=self._latest_review,
             game_mode=self.game_mode,
             grapple_aiming=self.input_handler.grapple_aiming,
-            grapple_aim_pos=self.input_handler.get_mouse_pos(),
+            grapple_aim_pos=self.input_handler.get_world_mouse_pos(),
             showdown_stage=self.showdown.current_stage.stage_index if self.game_mode == GameMode.SHOWDOWN_PVE else 0,
+            showdown_total_stages=self.showdown.total_stages,
             showdown_boss_name=self.showdown.current_stage.boss_name if self.game_mode == GameMode.SHOWDOWN_PVE else "",
+            boss_adapt_label=(
+                self.showdown.habit_profile.get_adaptation_summary()
+                if self.game_mode == GameMode.SHOWDOWN_PVE and self.showdown.habit_profile.rounds_observed > 0
+                else ""
+            ),
+            boss_habit_probs=(
+                self.showdown.habit_profile.get_style_probs()
+                if self.game_mode == GameMode.SHOWDOWN_PVE and self.showdown.habit_profile.rounds_observed > 0
+                else (0.25, 0.25, 0.25, 0.25)
+            ),
+            boss_habit_rounds=(
+                self.showdown.habit_profile.rounds_observed
+                if self.game_mode == GameMode.SHOWDOWN_PVE
+                else 0
+            ),
             dojo_step_title=self.dojo.current_step.title if self.game_mode == GameMode.DOJO_TUTORIAL else "",
             dojo_step_hint=self.dojo.current_step.hint if self.game_mode == GameMode.DOJO_TUTORIAL else "",
             dojo_progress=self.dojo.get_progress_label() if self.game_mode == GameMode.DOJO_TUTORIAL else "",
@@ -421,6 +466,12 @@ class GameApp:
                 next_stage_title=self._next_stage_title,
                 owned_jades=self.showdown.owned_jades,
                 sound_enabled=(self.sound.enabled and self.screens.volume > 0.01),
+                game_mode=self.game_mode,
+                boss_adapt_label=(
+                    self.showdown.habit_profile.get_adaptation_summary()
+                    if self.game_mode == GameMode.SHOWDOWN_PVE and self.showdown.habit_profile.rounds_observed > 0
+                    else ""
+                ),
             )
             ma = self.screens.handle_events(
                 self.screen_state,
@@ -450,6 +501,7 @@ class GameApp:
             arena=self._arena,
             mouse_pos=mouse_pos,
             will_step_sim=will_step_sim,
+            camera_offset=self.renderer.get_camera_offset(),
         )
 
         if flags.quit:
@@ -494,17 +546,24 @@ class GameApp:
             self._sim_accumulator -= 1.0
 
             if self._arena.match_over:
-                # Showdown progression: if P1 won a non-final stage, open Souljade 3-pick screen!
+                # Showdown progression: record cleared stage habits & open Souljade 3-pick screen!
                 if (
                     self.game_mode == GameMode.SHOWDOWN_PVE
                     and self._arena.match_winner == 0
-                    and self.showdown.stage_idx + 1 < 4
+                    and self.showdown.stage_idx + 1 < self.showdown.total_stages
                 ):
                     st = self.showdown.current_stage
                     nxt_stage = self.showdown.stage_idx + 1
-                    from blade_mind.engine.showdown import SHOWDOWN_STAGES
-                    self._cleared_stage_title = f"第 {st.stage_index} 关 · {st.boss_name}"
-                    self._next_stage_title = f"第 {SHOWDOWN_STAGES[nxt_stage].stage_index} 关 · {SHOWDOWN_STAGES[nxt_stage].boss_name}"
+                    opp = self.current_opponent
+                    self.showdown.record_stage_clear(
+                        self.engine.stats,
+                        gru_style_probs=opp.get_style_probs() if isinstance(opp, Fair200msPPOAgent) else None,
+                    )
+                    self._cleared_stage_title = f"第 {st.stage_index}/{self.showdown.total_stages} 关 · {st.boss_name}"
+                    self._next_stage_title = (
+                        f"第 {SHOWDOWN_STAGES[nxt_stage].stage_index}/{self.showdown.total_stages} 关 · "
+                        f"{SHOWDOWN_STAGES[nxt_stage].boss_name}"
+                    )
                     self.showdown.roll_souljade_choices(3)
                     self.screen_state = ScreenState.SOULJADE_PICK
                     return self._arena
@@ -576,10 +635,10 @@ class GameApp:
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="太刀论剑 · BLADE-MIND v2.0")
+    parser = argparse.ArgumentParser(description="太刀论剑 · BLADE-MIND v2.5")
     parser.add_argument("--mode", choices=("menu", "duel", "showdown", "dojo"), default="menu")
     parser.add_argument("--ai", choices=("fsm", "cheat", "ppo"), default="ppo")
-    parser.add_argument("--floor", type=int, choices=(0, 1, 2, 3), default=0)
+    parser.add_argument("--floor", type=int, choices=tuple(range(NUM_FLOORS)), default=0)
     parser.add_argument("--spectator", action="store_true")
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--slowmo", action="store_true")

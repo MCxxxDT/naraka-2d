@@ -12,6 +12,9 @@ from blade_mind.core.config import (
     AEGIS_BROKEN_DMG_MULT,
     AWAKEN_DURATION_TICKS,
     BAMBOO_REVEAL_DIST,
+    BLADE_SHRINE_DURATION_TICKS,
+    BLADE_SHRINE_RADIUS,
+    BLADE_SHRINE_RESPAWN_TICKS,
     BLUE_1,
     BLUE_2,
     BLUE_ARMOR_CHIP_RATIO,
@@ -102,6 +105,7 @@ from blade_mind.core.features import (
 from blade_mind.core.types import (
     ActionCommand,
     ArenaSnapshot,
+    BladeShrineSnapshot,
     CombatAction,
     CombatEvent,
     EventType,
@@ -141,6 +145,24 @@ class _SoulBloomState:
         )
 
 
+@dataclass
+class _BladeShrineState:
+    floor: int
+    x: float
+    y: float
+    active: bool = True
+    respawn_ticks: int = 0
+
+    def snapshot(self) -> BladeShrineSnapshot:
+        return BladeShrineSnapshot(
+            floor=self.floor,
+            x=self.x,
+            y=self.y,
+            active=self.active,
+            respawn_ticks=self.respawn_ticks,
+        )
+
+
 def _angle_diff(a: float, b: float) -> float:
     return (a - b + math.pi) % (2.0 * math.pi) - math.pi
 
@@ -170,6 +192,7 @@ class CombatEngine:
         self._boss_hp: float = MAX_HP
 
         self._blooms: List[_SoulBloomState] = []
+        self._shrines: List[_BladeShrineState] = []
 
         self.tick: int = 0
         self.round_index: int = 1
@@ -198,7 +221,7 @@ class CombatEngine:
         self.seed = seed
         self._rng = random.Random(seed)
         self.single_round = single_round
-        self._start_floor = max(0, min(3, int(start_floor)))
+        self._start_floor = max(0, min(len(FLOOR_LAYOUTS) - 1, int(start_floor)))
         self.multi_floor_enabled = bool(multi_floor)
         self._p1_souljades = tuple(p1_souljades)
         self._boss_aegis = float(boss_aegis)
@@ -222,6 +245,7 @@ class CombatEngine:
 
     def _init_blooms(self) -> None:
         self._blooms = []
+        self._shrines = []
         for fid, layout in FLOOR_LAYOUTS.items():
             if layout.bloom_spawn is not None:
                 self._blooms.append(
@@ -233,18 +257,21 @@ class CombatEngine:
                         respawn_ticks=0,
                     )
                 )
+            if layout.shrine_spawn is not None:
+                self._shrines.append(
+                    _BladeShrineState(
+                        floor=fid,
+                        x=layout.shrine_spawn[0],
+                        y=layout.shrine_spawn[1],
+                        active=True,
+                        respawn_ticks=0,
+                    )
+                )
 
     def _start_round(self) -> ArenaSnapshot:
         sf = self._start_floor
-        # Safe per-floor spawn coordinates
-        if sf == 0:
-            p0, p1 = SPAWN_POSITIONS[0], SPAWN_POSITIONS[1]
-        elif sf == 1:
-            p0, p1 = (320.0, 440.0), (640.0, 260.0)
-        elif sf == 2:
-            p0, p1 = (320.0, 430.0), (640.0, 280.0)
-        else:
-            p0, p1 = (310.0, 360.0), (650.0, 360.0)
+        layout = get_floor_layout(sf)
+        p0, p1 = layout.spawn_p0, layout.spawn_p1
 
         self.fighters[0].reset_for_round(
             p0[0], p0[1], SPAWN_FACINGS[0], floor=sf, max_hp=MAX_HP, max_aegis=0.0, souljades=self._p1_souljades
@@ -279,6 +306,7 @@ class CombatEngine:
             match_winner=self.match_winner,
             multi_floor_enabled=self.multi_floor_enabled,
             blooms=tuple(b.snapshot() for b in self._blooms),
+            shrines=tuple(sh.snapshot() for sh in self._shrines),
         )
 
     def _record_event(
@@ -368,6 +396,9 @@ class CombatEngine:
         elif et == EventType.AEGIS_BROKEN and a in (0, 1):
             s.aegis_breaks[a] += 1
             self._add_key_moment(f"{_fighter_name(a)} 破罡成功！")
+        elif et == EventType.SHRINE_PICKUP and a in (0, 1):
+            s.shrines_claimed[a] += 1
+            self._add_key_moment(f"{_fighter_name(a)} 夺得剑意碑加持！")
         elif et == EventType.ROUND_END:
             s.rounds_played = self.round_index
             s.scores = [self.scores[0], self.scores[1]]
@@ -436,13 +467,15 @@ class CombatEngine:
             f = self.fighters[i]
             if f.grapple_cd > 0:
                 f.grapple_cd -= 1
-            if f.grapple_charges < GRAPPLE_MAX_CHARGES:
+            if f.grapple_charges < f.grapple_max_charges:
                 f.grapple_recharge_ticks += 1
                 if f.grapple_recharge_ticks >= GRAPPLE_RECHARGE_TICKS:
                     f.grapple_recharge_ticks = 0
                     f.grapple_charges += 1
             else:
                 f.grapple_recharge_ticks = 0
+            if f.shrine_ticks > 0:
+                f.shrine_ticks -= 1
             if f.break_cd > 0:
                 f.break_cd -= 1
             if f.awakened_ticks > 0:
@@ -477,6 +510,12 @@ class CombatEngine:
                 if b.respawn_ticks <= 0:
                     b.active = True
                     b.respawn_ticks = 0
+        for sh in self._shrines:
+            if not sh.active:
+                sh.respawn_ticks -= 1
+                if sh.respawn_ticks <= 0:
+                    sh.active = True
+                    sh.respawn_ticks = 0
 
         # 2. Advance state timers & process commands
         for i in (0, 1):
@@ -527,10 +566,11 @@ class CombatEngine:
 
     def _enter_hitstun(self, f: Fighter, duration: int, events: Optional[List[CombatEvent]] = None) -> None:
         was_healing = f.state == FighterState.HEALING
+        eff_dur = max(1, int(round(duration * 0.80))) if f.has_jade("jingang") else max(1, duration)
         f.state = FighterState.HITSTUN
         f.state_tick = 0
-        f.state_duration = max(1, duration)
-        f.hitstun_ticks = max(1, duration)
+        f.state_duration = eff_dur
+        f.hitstun_ticks = eff_dur
         f.disarm_ticks = 0
         f.charge_ticks = 0
         f.charge_tier = 0
@@ -1225,6 +1265,8 @@ class CombatEngine:
             f.state = FighterState.GRAPPLE_PULL_PILLAR
             f.state_tick = 0
             f.state_duration = 40
+            if f.has_jade("feisuo"):
+                f.post_grapple_blue_ticks = 180
             self._record_event(events, EventType.GRAPPLE_HIT_PILLAR, f.fighter_id, x=cx, y=cy)
             return
 
@@ -1265,7 +1307,7 @@ class CombatEngine:
             if opp.iframe_ticks <= 0 and opp.state != FighterState.KO:
                 if opp.blue_armor:
                     # Grapple strike into Blue Armor deals chip damage only, NO stagger!
-                    chip = GRAPPLE_STRIKE_DAMAGE * f.dmg_mult * BLUE_ARMOR_CHIP_RATIO
+                    chip = GRAPPLE_STRIKE_DAMAGE * f.dmg_mult * opp.blue_armor_chip_ratio
                     dealt = opp.apply_damage(chip)
                     self._record_event(
                         events, EventType.BLUE_ARMOR_ABSORB, opp.fighter_id, target_id=f.fighter_id, value=dealt, x=opp.x, y=opp.y
@@ -1390,6 +1432,16 @@ class CombatEngine:
                         self._record_event(
                             events, EventType.SOUL_BLOOM_PICKUP, f.fighter_id, value=healed, x=b.x, y=b.y, floor=f.floor
                         )
+
+            # 4. Blade Shrine (剑意碑) pickup — contested spatial buff!
+            for sh in self._shrines:
+                if sh.active and sh.floor == f.floor and math.hypot(f.x - sh.x, f.y - sh.y) <= BLADE_SHRINE_RADIUS + FIGHTER_RADIUS:
+                    f.shrine_ticks = BLADE_SHRINE_DURATION_TICKS
+                    sh.active = False
+                    sh.respawn_ticks = BLADE_SHRINE_RESPAWN_TICKS
+                    self._record_event(
+                        events, EventType.SHRINE_PICKUP, f.fighter_id, value=float(BLADE_SHRINE_DURATION_TICKS), x=sh.x, y=sh.y, floor=f.floor
+                    )
 
     # ------------------------------------------------------------------
     # AoE & Melee Combat Resolution
@@ -1521,7 +1573,7 @@ class CombatEngine:
         # 2. White attack vs True Blue Super-Armor -> chip damage only, NEVER interrupts!
         if not spec.is_blue and att.state != FighterState.EXECUTION and dfn.blue_armor:
             att.has_hit_current_swing = True
-            chip = spec.damage * att.dmg_mult * BLUE_ARMOR_CHIP_RATIO
+            chip = spec.damage * att.dmg_mult * dfn.blue_armor_chip_ratio
             dealt = dfn.apply_damage(chip)
             att.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
             dfn.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
@@ -1535,8 +1587,11 @@ class CombatEngine:
         was_healing = dfn.state == FighterState.HEALING
         att.has_hit_current_swing = True
         aegis_mult = AEGIS_BROKEN_DMG_MULT if dfn.aegis_broken_ticks > 0 else 1.0
-        raw_dmg = spec.damage * att.dmg_mult * aegis_mult
+        pojun_mult = 1.25 if (att.has_jade("pojun") and dfn.state in (FighterState.DISARMED, FighterState.AEGIS_BROKEN)) else 1.0
+        raw_dmg = spec.damage * att.dmg_mult * aegis_mult * pojun_mult
         dealt = dfn.apply_damage(raw_dmg)
+        if not spec.is_blue and att.has_jade("lianhuan"):
+            att.stamina = min(att.max_stamina, att.stamina + 10.0)
         att.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
         dfn.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
 
