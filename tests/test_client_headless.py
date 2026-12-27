@@ -36,7 +36,7 @@ from blade_mind.core.types import (
 
 SHOT_DIR = Path(os.environ.get(
     "BLADE_SHOT_DIR",
-    r"C:\Users\MC-DT\.gemini\antigravity\brain\b5a196a2-f015-4e3e-8b2a-738e267f9046",
+    str(Path(__file__).resolve().parents[1] / "results" / "verify_screenshots"),
 ))
 
 

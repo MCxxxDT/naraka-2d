@@ -3,7 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from pathlib import Path
+from typing import Dict, Tuple, Union
+
+# Repository root (parent of the blade_mind package). Model/report paths are
+# resolved against this so launching from any working directory still finds
+# models/*.pt instead of silently falling back to the heuristic policy.
+PROJECT_ROOT: Path = Path(__file__).resolve().parents[2]
+
+
+def resolve_project_path(path: Union[str, Path]) -> Path:
+    """Resolve a possibly-relative project path independent of the CWD."""
+    p = Path(path)
+    if p.is_absolute() or p.exists():
+        return p
+    return PROJECT_ROOT / p
 
 # ---------------------------------------------------------------------------
 # Window & Arena Layout

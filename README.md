@@ -9,7 +9,9 @@
 git clone https://github.com/MCxxxDT/naraka-2d.git
 cd naraka-2d
 uv venv .venv --python 3.12
-uv pip install --python .venv\Scripts\python.exe pygame-ce numpy matplotlib pytest torch
+uv pip install --python .venv\Scripts\python.exe pygame-ce numpy matplotlib pytest
+# 推理只需 CPU 版 torch（体积小、装得快；默认 torch 是数 GB 的 CUDA 版，教室电脑慎装）：
+uv pip install --python .venv\Scripts\python.exe torch --index-url https://download.pytorch.org/whl/cpu
 .venv\Scripts\python.exe main.py
 ```
 *(仓库已附带训练好的 `models/ppo_fair_200ms.pt` 与 `models/gru_style.pt`，拉取安装依赖后即可直接开玩！)*
@@ -65,4 +67,5 @@ uv pip install --python .venv\Scripts\python.exe pygame-ce numpy matplotlib pyte
 - [课程项目报告](docs/课程项目报告.md)
 - [系统使用手册](docs/系统使用手册.md)
 - [答辩 PPT 大纲](docs/答辩PPT大纲.md)
+- [组员分工](docs/组员分工.md)（答辩前填写）
 - [全景交互架构画布（离线单文件 HTML）](docs/blade_mind_workflow_canvas_v1.html)

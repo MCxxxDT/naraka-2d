@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -22,6 +23,7 @@ from blade_mind.core.config import (
     MOVE_DIR_DIM,
     OBS_DIM,
     TICK_RATE,
+    resolve_project_path,
 )
 from blade_mind.core.features import (
     BaseAgent,
@@ -196,8 +198,9 @@ class Fair200msPPOAgent(BaseAgent):
             self.load(model_path)
 
     def load(self, model_path: str | Path) -> bool:
-        path = Path(model_path)
+        path = resolve_project_path(model_path)
         if not path.is_file():
+            print(f"[naraka-2d] WARNING: PPO model not found: {path}", file=sys.stderr)
             self._model = None
             self.model_loaded = False
             return False
