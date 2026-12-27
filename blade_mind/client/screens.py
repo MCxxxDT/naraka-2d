@@ -171,21 +171,25 @@ class GameScreens:
     ) -> None:
         self._buttons.append((rect, action, payload or {}))
         hover = rect.collidepoint(self._mouse_pos)
+        # Ink system: flat paper, hairline ink frame, vermilion only as signal.
+        # Primary = vermilion seal fill; selected = ink fill; idle = paper with
+        # a vermilion underline on hover. Click rects are unchanged.
         if primary:
-            bg = C["p1_accent"] if not hover else (48, 98, 156)
+            bg = C["vermilion"] if not hover else (196, 64, 46)
             fg = C["paper_card"]
-            border = C["ink_dark"]
+            border = C["vermilion"]
         elif selected:
-            bg = accent or C["ink_dark"]
+            bg = C["ink_dark"]
             fg = C["paper_card"]
             border = C["ink_dark"]
         else:
             bg = (255, 252, 245) if hover else C["paper_card"]
             fg = C["ink_dark"]
-            border = accent or (C["p1_accent"] if hover else C["ink_light"])
-        pygame.draw.rect(screen, (140, 132, 120), rect.move(2, 3), border_radius=10)
-        pygame.draw.rect(screen, bg, rect, border_radius=10)
-        pygame.draw.rect(screen, border, rect, 2 if (hover or primary or selected) else 1, border_radius=10)
+            border = C["vermilion"] if hover else C["ink_light"]
+        pygame.draw.rect(screen, bg, rect, border_radius=3)
+        pygame.draw.rect(screen, border, rect, 2 if (hover or primary or selected) else 1, border_radius=3)
+        if hover and not (primary or selected):
+            pygame.draw.line(screen, C["vermilion"], (rect.x + 14, rect.bottom - 5), (rect.right - 14, rect.bottom - 5), 2)
         self._draw_text(screen, label, font_size, fg, rect.center, "center", "ui", bold=(primary or selected or hover))
 
     # ------------------------------------------------------------------
@@ -342,63 +346,80 @@ class GameScreens:
             True,
         )
 
-        # 3 Hero Mode Cards
+        # 3 Hero Mode Cards — ink frames, vermilion seal glyph, text CTA.
         cards = [
             (
+                "征",
                 "征神之路 · 落日武阁",
-                "PVE 四层闯关 · 强烈推荐",
-                C["awaken_flame"],
-                "从竹林庭院一路杀上三层飞檐天台！破除首领「罡气盾」触发绝命处决，每过一层 3 选 1 魂玉强化，终战 200ms 墨刃心魔。",
-                "点击进入  [快捷键 1]",
+                "四层闯关 · PVE",
+                "从竹林庭院一路杀上三层飞檐天台。破除首领「罡气盾」触发绝命处决，每过一层三选一魂玉强化，终战 200ms 墨刃心魔。",
+                ("四层落日武阁 · 跨层拉扯", "罡气盾破防 · 处决收尾", "魂玉三选一 · 终战心魔"),
+                "入阁闯关",
+                "快捷键 1",
                 "start_showdown",
             ),
             (
+                "剑",
                 "论剑台 · 1v1 博弈",
-                "答辩核心对照 · 三档 AI",
-                C["blue_focus"],
-                "在四层落日武阁与规则 FSM / 0ms 读指令作弊 AI / 200ms 公平深度 AI (PPO+GRU) 公平过招，实时开启 F2 200ms 延迟虚影与战报复盘。",
-                "配置对手  [快捷键 2]",
+                "三档 AI 对照",
+                "与规则 FSM、0ms 读指令作弊 AI、200ms 公平深度 AI（PPO+GRU）同台过招，按 F2 看 200ms 延迟虚影，赛后战报复盘。",
+                ("FSM / 0ms 作弊 / 200ms PPO", "F2 延迟虚影 · 实时对照", "GRU 流派识别 · 战报复盘"),
+                "配置对手",
+                "快捷键 2",
                 "open_duel_setup",
             ),
             (
+                "试",
                 "武道试招 · 极速道场",
-                "30 秒零压力上手教学",
-                C["grapple_cyan"],
-                "4 步互动带您亲手练通永劫核心：真·蓝霸体顶平 A → 红光振刀处决 → 蓄转闪骗振 → 二段 Q 飞索射程瞄准与进楼打药。",
-                "开始试招  [快捷键 3]",
+                "30 秒上手教学",
+                "四步亲手练通核心博弈：真·蓝霸体顶平 A、红光振刀处决、蓄转闪骗振、二段 Q 飞索瞄准与进楼打药。",
+                ("蓝霸体顶平 A · 红振处决", "蓄转闪骗振 · 飞索瞄准", "进楼打药 · 零压力练习"),
+                "开始试招",
+                "快捷键 3",
                 "start_dojo",
             ),
         ]
-        card_w, card_h, gap = 352, 344, 28
+        card_w, card_h, gap = 352, 364, 28
         start_x = (WINDOW_WIDTH - (3 * card_w + 2 * gap)) // 2
         card_y = 204
-        for idx, (title, badge, accent, desc, cta, act) in enumerate(cards):
+        for idx, (glyph, title, badge, desc, feats, cta, hotkey, act) in enumerate(cards):
             r = pygame.Rect(start_x + idx * (card_w + gap), card_y, card_w, card_h)
             self._buttons.append((r, act, {}))
             hover = r.collidepoint(self._mouse_pos)
-            lift = -6 if hover else 0
-            dr = r.move(0, lift)
-            pygame.draw.rect(screen, (115, 108, 98), dr.move(4, 6), border_radius=12)
-            pygame.draw.rect(screen, (255, 253, 248) if hover else C["paper_card"], dr, border_radius=12)
-            pygame.draw.rect(screen, accent if hover else C["ink_light"], dr, 3 if hover else 1, border_radius=12)
-            # Top accent header bar
-            hdr = pygame.Rect(dr.x, dr.y, dr.w, 12)
-            pygame.draw.rect(screen, accent, hdr, border_top_left_radius=12, border_top_right_radius=12)
-            # Badge pill
-            bp = pygame.Rect(dr.x + 20, dr.y + 26, 200, 26)
-            pygame.draw.rect(screen, accent, bp, border_radius=13)
-            self._draw_text(screen, badge, 12, C["paper_card"], bp.center, "center", "ui", True)
+            dr = r.move(0, -4 if hover else 0)
+            # soft ink-wash offset instead of a hard drop shadow
+            pygame.draw.rect(screen, C["ink_wash"], dr.move(5, 6), border_radius=4)
+            pygame.draw.rect(screen, (255, 253, 248) if hover else C["paper_card"], dr, border_radius=4)
+            pygame.draw.rect(screen, C["vermilion"] if hover else C["ink_light"], dr, 2 if hover else 1, border_radius=4)
+            # vermilion hairline along the top edge
+            pygame.draw.line(screen, C["vermilion"], (dr.x + 20, dr.y + 14), (dr.right - 20, dr.y + 14), 2)
+            # seal glyph + quiet badge text (no coloured pill)
+            seal = pygame.Rect(dr.x + 20, dr.y + 30, 40, 40)
+            pygame.draw.rect(screen, C["vermilion"], seal, border_radius=3)
+            pygame.draw.rect(screen, C["paper_card"], seal.inflate(-7, -7), 1, border_radius=2)
+            self._draw_text(screen, glyph, 24, C["paper_card"], seal.center, "center", "brush", True)
+            self._draw_text(screen, badge, 13, C["vermilion"], (seal.right + 14, seal.centery), "midleft", "ui", True)
+            self._draw_text(screen, hotkey, 12, C["ink_light"], (dr.right - 20, seal.centery), "midright", "ui")
             # Title & wrapped description
-            self._draw_text(screen, title, 26, C["ink_dark"], (dr.x + 20, dr.y + 68), "topleft", "brush", True)
-            pygame.draw.line(screen, C["ink_wash"], (dr.x + 20, dr.y + 112), (dr.right - 20, dr.y + 112), 2)
-            yy = dr.y + 128
+            self._draw_text(screen, title, 27, C["ink_dark"], (dr.x + 20, dr.y + 92), "topleft", "brush", True)
+            pygame.draw.line(screen, C["ink_wash"], (dr.x + 20, dr.y + 138), (dr.right - 20, dr.y + 138), 1)
+            yy = dr.y + 154
             for ln in self._wrap_text(desc, 15, dr.w - 40, "ui", 6):
                 self._draw_text(screen, ln, 15, C["ink_mid"], (dr.x + 20, yy), "topleft")
-                yy += 24
-            # CTA button visual inside card
-            cta_r = pygame.Rect(dr.x + 24, dr.bottom - 58, dr.w - 48, 38)
-            pygame.draw.rect(screen, accent if hover else C["ink_dark"], cta_r, border_radius=19)
-            self._draw_text(screen, cta, 15, C["paper_card"], cta_r.center, "center", "ui", True)
+                yy += 25
+            fy = dr.y + 236
+            pygame.draw.line(screen, C["ink_wash"], (dr.x + 20, fy - 12), (dr.right - 20, fy - 12), 1)
+            for feat in feats:
+                pygame.draw.rect(screen, C["vermilion"], (dr.x + 20, fy + 5, 6, 6), border_radius=1)
+                self._draw_text(screen, feat, 13, C["ink_mid"], (dr.x + 36, fy), "topleft")
+                fy += 23
+            # CTA: brush text + arrow + underline, no capsule button
+            cta_y = dr.bottom - 44
+            cta_r = self._draw_text(screen, cta, 19, C["vermilion"] if hover else C["ink_dark"], (dr.x + 20, cta_y), "midleft", "brush", True)
+            ax = cta_r.right + 12 + (4 if hover else 0)
+            pygame.draw.line(screen, C["vermilion"], (ax, cta_y), (ax + 26, cta_y), 2)
+            pygame.draw.lines(screen, C["vermilion"], False, [(ax + 18, cta_y - 5), (ax + 27, cta_y), (ax + 18, cta_y + 5)], 2)
+            pygame.draw.line(screen, C["vermilion"] if hover else C["ink_wash"], (dr.x + 20, cta_y + 18), (dr.right - 20, cta_y + 18), 2 if hover else 1)
 
         # Bottom utility bar
         by = 602
@@ -419,9 +440,10 @@ class GameScreens:
         screen.blit(self._get_menu_bg(), (0, 0))
         self._draw_leaves(screen)
         panel = pygame.Rect(180, 66, 920, 588)
-        pygame.draw.rect(screen, (120, 112, 102), panel.move(4, 6), border_radius=12)
-        pygame.draw.rect(screen, C["paper_card"], panel, border_radius=12)
-        pygame.draw.rect(screen, C["ink_dark"], panel, 2, border_radius=12)
+        pygame.draw.rect(screen, C["ink_wash"], panel.move(5, 6), border_radius=4)
+        pygame.draw.rect(screen, C["paper_card"], panel, border_radius=4)
+        pygame.draw.rect(screen, C["ink_mid"], panel, 1, border_radius=4)
+        pygame.draw.rect(screen, C["ink_wash"], panel.inflate(-10, -10), 1, border_radius=3)
 
         self._draw_text(screen, "论剑台 · 1v1 备战配置", 38, C["ink_dark"], (panel.centerx, panel.y + 42), "center", "brush", True)
         pygame.draw.line(screen, C["ink_light"], (panel.x + 40, panel.y + 82), (panel.right - 40, panel.y + 82), 1)
@@ -445,7 +467,7 @@ class GameScreens:
             self._reg_btn(screen, r, fl.name_cn, "setup_floor", {"floor": fid}, selected=(self.setup_floor == fid), accent=C["p1_accent"], font_size=14)
 
         # 3. Auxiliary / Defense Toggles
-        self._draw_text(screen, "三、答辩演示与辅助开关", 16, C["ink_dark"], (panel.x + 48, panel.y + 330), "topleft", "ui", True)
+        self._draw_text(screen, "三、演示与辅助开关", 16, C["ink_dark"], (panel.x + 48, panel.y + 330), "topleft", "ui", True)
         toggles = [
             ("debug", f"F2 200ms 延迟虚影透视：{'开启' if self.setup_debug else '关闭'}", self.setup_debug, C["blue_focus"]),
             ("dda", f"F4 DDA 智能心流调难：{'开启' if self.setup_dda else '关闭'}", self.setup_dda, C["hp_green"]),
@@ -484,14 +506,15 @@ class GameScreens:
     def _render_codex(self, screen: pygame.Surface) -> None:
         screen.blit(self._get_menu_bg(), (0, 0))
         panel = pygame.Rect(70, 38, 1140, 644)
-        pygame.draw.rect(screen, C["paper_card"], panel, border_radius=12)
-        pygame.draw.rect(screen, C["ink_dark"], panel, 2, border_radius=12)
+        pygame.draw.rect(screen, C["paper_card"], panel, border_radius=4)
+        pygame.draw.rect(screen, C["ink_mid"], panel, 1, border_radius=4)
+        pygame.draw.rect(screen, C["ink_wash"], panel.inflate(-10, -10), 1, border_radius=3)
         self._draw_text(screen, "太刀剑谱 · 真永劫机制与魂玉图鉴", 34, C["ink_dark"], (panel.centerx, panel.y + 34), "center", "brush", True)
         pygame.draw.line(screen, C["ink_light"], (panel.x + 30, panel.y + 66), (panel.right - 30, panel.y + 66), 1)
 
         # Left column: Combat Triangle + Controls
         lx = panel.x + 32
-        self._draw_text(screen, "一、真·永劫太刀核心博弈", 17, C["p1_accent"], (lx, panel.y + 80), "topleft", "ui", True)
+        self._draw_text(screen, "一、真·永劫太刀核心博弈", 17, C["vermilion"], (lx, panel.y + 80), "topleft", "ui", True)
         rules = [
             ("白刀三连（左键/J）", "白1 → 白2 → 蓝3！前两段克红振，第三段带蓝霸体可被振刀，切忌无脑连点！"),
             ("真·蓝霸体蓄力（长按左键）", "蓄力 0.08s 即刻亮蓝光，免疫一切白刀与飞索打断！0.53s 叮进 1.0，1.1s 双响进 2.0。"),
@@ -512,7 +535,7 @@ class GameScreens:
 
         # Right column: 6 Showdown Souljades
         rx = panel.x + 590
-        self._draw_text(screen, "二、征神之路 · 六大魂玉图鉴（每层通关 3 选 1）", 17, C["awaken_flame"], (rx, panel.y + 80), "topleft", "ui", True)
+        self._draw_text(screen, "二、征神之路 · 六大魂玉图鉴（每层通关 3 选 1）", 17, C["vermilion"], (rx, panel.y + 80), "topleft", "ui", True)
         rarity_col = {"金": C["dodge_gold"], "靛": C["blue_focus"], "青": C["grapple_cyan"], "赤": C["red_parry"]}
         jy = panel.y + 112
         for jade in SOULJADE_CATALOG:
@@ -532,9 +555,10 @@ class GameScreens:
     def _render_settings(self, screen: pygame.Surface) -> None:
         screen.blit(self._get_menu_bg(), (0, 0))
         panel = pygame.Rect(300, 120, 680, 480)
-        pygame.draw.rect(screen, (120, 112, 102), panel.move(4, 6), border_radius=12)
-        pygame.draw.rect(screen, C["paper_card"], panel, border_radius=12)
-        pygame.draw.rect(screen, C["ink_dark"], panel, 2, border_radius=12)
+        pygame.draw.rect(screen, C["ink_wash"], panel.move(5, 6), border_radius=4)
+        pygame.draw.rect(screen, C["paper_card"], panel, border_radius=4)
+        pygame.draw.rect(screen, C["ink_mid"], panel, 1, border_radius=4)
+        pygame.draw.rect(screen, C["ink_wash"], panel.inflate(-10, -10), 1, border_radius=3)
         self._draw_text(screen, "系统设置", 38, C["ink_dark"], (panel.centerx, panel.y + 44), "center", "brush", True)
         pygame.draw.line(screen, C["ink_light"], (panel.x + 40, panel.y + 84), (panel.right - 40, panel.y + 84), 1)
 
@@ -577,8 +601,8 @@ class GameScreens:
         box = pygame.Rect(0, 0, 400, 420)
         box.center = (WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2)
         pygame.draw.rect(screen, (40, 36, 32), box.move(4, 6), border_radius=12)
-        pygame.draw.rect(screen, C["paper_card"], box, border_radius=12)
-        pygame.draw.rect(screen, C["ink_dark"], box, 2, border_radius=12)
+        pygame.draw.rect(screen, C["paper_card"], box, border_radius=4)
+        pygame.draw.rect(screen, C["ink_mid"], box, 1, border_radius=4)
         self._draw_text(screen, "论剑暂歇", 38, C["ink_dark"], (box.centerx, box.y + 44), "center", "brush", True)
         pygame.draw.line(screen, C["ink_light"], (box.x + 36, box.y + 82), (box.right - 36, box.y + 82), 1)
 
@@ -603,7 +627,7 @@ class GameScreens:
     ) -> None:
         screen.blit(self._get_menu_bg(), (0, 0))
         self._draw_leaves(screen)
-        self._draw_text(screen, f"破关功成 · {cleared_title}", 44, C["p1_accent"], (WINDOW_WIDTH // 2, 74), "center", "brush", True)
+        self._draw_text(screen, f"破关功成 · {cleared_title}", 44, C["ink_dark"], (WINDOW_WIDTH // 2, 74), "center", "brush", True)
         self._draw_text(
             screen,
             f"择一魂玉淬炼太刀，随后登楼迎战：{next_title}",
@@ -644,8 +668,9 @@ class GameScreens:
                 yy += 22
 
             cta = pygame.Rect(dr.x + 36, dr.bottom - 56, dr.w - 72, 38)
-            pygame.draw.rect(screen, rc if hover else C["ink_dark"], cta, border_radius=19)
-            self._draw_text(screen, f"装备魂玉  [按键 {idx + 1}]", 15, C["paper_card"], cta.center, "center", "ui", True)
+            pygame.draw.rect(screen, C["vermilion"] if hover else C["paper_card"], cta, border_radius=3)
+            pygame.draw.rect(screen, C["vermilion"] if hover else C["ink_light"], cta, 1, border_radius=3)
+            self._draw_text(screen, f"装备魂玉  [按键 {idx + 1}]", 15, C["paper_card"] if hover else C["ink_dark"], cta.center, "center", "ui", True)
 
         if owned_jades:
             names = " · ".join(j.name for j in SOULJADE_CATALOG if j.jade_id in owned_jades)

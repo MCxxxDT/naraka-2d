@@ -855,12 +855,12 @@ class InkRenderer:
             base = f.render(s, True, color)
             edge = f.render(s, True, outline)
             w, h = base.get_size()
-            img = pygame.Surface((w + 8, h + 8), pygame.SRCALPHA)
-            for dx in (-3, -2, 0, 2, 3):
-                for dy in (-3, -2, 0, 2, 3):
+            img = pygame.Surface((w + 6, h + 6), pygame.SRCALPHA)
+            for dx in (-2, 0, 2):
+                for dy in (-2, 0, 2):
                     if dx or dy:
-                        img.blit(edge, (4 + dx, 4 + dy))
-            img.blit(base, (4, 4))
+                        img.blit(edge, (3 + dx, 3 + dy))
+            img.blit(base, (3, 3))
             self._text_cache[key] = img
         if alpha < 255:
             img = img.copy()
@@ -1723,8 +1723,8 @@ class InkRenderer:
     def _draw_callouts(self, surf: pygame.Surface) -> None:
         for c in self.callouts:
             age = c.max_life - c.life
-            pop = 1.0 + 0.55 * clamp(1 - age / 7.0)
-            size = max(14, int(c.size * pop) // 2 * 2)
+            pop = 1.0 + 0.22 * clamp(1 - age / 7.0)
+            size = min(42, max(14, int(c.size * 0.82 * pop) // 2 * 2))
             a = int(255 * clamp(c.life / 18.0))
             self.text_outlined(surf, c.text, size, c.color, c.outline, (c.x, c.y), "center", "brush", True, a)
 
@@ -1797,9 +1797,10 @@ class InkRenderer:
         w, h = f.size(s)
         rect = pygame.Rect(0, 0, w + 14, h + 6)
         rect.center = (int(pos[0]), int(pos[1]))
-        pygame.draw.rect(surf, (*C["paper_card"], 235), rect, border_radius=5)
-        pygame.draw.rect(surf, (*color, 255), rect, 2, border_radius=5)
-        self.text(surf, s, 14, mix(color, C["ink_dark"], 0.35), rect.center, "center", "ui", True)
+        pygame.draw.rect(surf, (*C["paper_card"], 235), rect, border_radius=3)
+        pygame.draw.rect(surf, (*C["ink_light"], 255), rect, 1, border_radius=3)
+        pygame.draw.rect(surf, (*color, 255), (rect.x, rect.y, 4, rect.h), border_radius=2)
+        self.text(surf, s, 13, C["ink_dark"], rect.center, "center", "ui", True)
 
     # ----------------------------------------------------------- HUD
     def _hbar(self, surf, rect, frac, fill, back=None, border=None, trail=None, trail_color=(235, 225, 210)) -> None:
@@ -1820,14 +1821,13 @@ class InkRenderer:
         pygame.draw.rect(surf, border or C["ink_dark"], rect, 2 if rect.height >= 12 else 1, border_radius=rect.height // 2)
 
     def _card(self, surf, rect, title: Optional[str] = None, accent: Optional[Color] = None) -> None:
+        # Flat ink card: hairline frame, small seal square, quiet title.
         rect = pygame.Rect(rect)
-        sh = rect.move(2, 3)
-        pygame.draw.rect(surf, mix(C["paper_panel"], C["ink_light"], 0.5), sh, border_radius=8)
-        pygame.draw.rect(surf, C["paper_card"], rect, border_radius=8)
-        pygame.draw.rect(surf, C["ink_light"], rect, 1, border_radius=8)
-        pygame.draw.rect(surf, accent or C["ink_dark"], (rect.x, rect.y + 8, 4, 18), border_radius=2)
+        pygame.draw.rect(surf, C["paper_card"], rect, border_radius=3)
+        pygame.draw.rect(surf, C["ink_wash"], rect, 1, border_radius=3)
         if title:
-            self.text(surf, title, 14, C["ink_dark"], (rect.x + 12, rect.y + 6), "topleft", "ui", True)
+            pygame.draw.rect(surf, accent or C["vermilion"], (rect.x + 10, rect.y + 9, 7, 7), border_radius=1)
+            self.text(surf, title, 13, C["ink_mid"], (rect.x + 24, rect.y + 5), "topleft", "ui", True)
 
     def _draw_arena_hud(self, out: pygame.Surface, arena: ArenaSnapshot, tel: TelemetrySnapshot) -> None:
         for idx in (0, 1):
@@ -1837,10 +1837,10 @@ class InkRenderer:
             w = 300
             # backing plate
             plate = pygame.Surface((w + 16, 108), pygame.SRCALPHA)
-            pygame.draw.rect(plate, (*C["paper_card"], 205), plate.get_rect(), border_radius=10)
-            pygame.draw.rect(plate, (*C["ink_dark"], 190), plate.get_rect(), 2, border_radius=10)
+            pygame.draw.rect(plate, (*C["paper_card"], 178), plate.get_rect(), border_radius=4)
+            pygame.draw.rect(plate, (*C["ink_light"], 170), plate.get_rect(), 1, border_radius=4)
             out.blit(plate, (x0 - 8, 8))
-            acc = C["p1_accent"] if left else C["p2_accent"]
+            acc = C["ink_dark"] if left else C["vermilion"]
             name = self.NAMES[idx]
             self.text(out, name, 17, acc, (x0 + (0 if left else w), 12), "topleft" if left else "topright", "brush", True)
             # BO3 round seals
@@ -1883,22 +1883,24 @@ class InkRenderer:
                 r = pygame.Rect(bx, 86, 70, 22)
                 ready = cd <= 0
                 if lab.startswith("V") and f.awakened_ticks > 0:
-                    pygame.draw.rect(out, col, r, border_radius=6)
-                    pygame.draw.rect(out, C["ink_dark"], r, 2, border_radius=6)
+                    pygame.draw.rect(out, C["vermilion"], r, border_radius=3)
+                    pygame.draw.rect(out, C["vermilion"], r, 1, border_radius=3)
                     self.text(out, f"觉醒{f.awakened_ticks // TICK_RATE + 1}s", 11, C["paper_card"], r.center, "center", "ui", True)
                     continue
-                pygame.draw.rect(out, mix(col, C["paper_card"], 0.82) if ready else C["ink_wash"], r, border_radius=6)
+                pygame.draw.rect(out, C["paper_card"] if ready else C["ink_wash"], r, border_radius=3)
                 if not ready and tot > 1:
                     cw = int(r.width * (1 - clamp(cd / tot)))
-                    pygame.draw.rect(out, mix(col, C["paper_card"], 0.55), (r.x, r.y, cw, r.height), border_radius=6)
-                pygame.draw.rect(out, col if ready else C["ink_light"], r, 2, border_radius=6)
+                    pygame.draw.rect(out, mix(col, C["paper_card"], 0.72), (r.x, r.y, cw, r.height), border_radius=3)
+                pygame.draw.rect(out, C["ink_mid"] if ready else C["ink_light"], r, 1, border_radius=3)
+                if ready:
+                    pygame.draw.circle(out, C["vermilion"], (r.x + 7, r.y + 7), 2)
                 self.text(out, lab, 11, C["ink_dark"] if ready else C["ink_mid"], r.center, "center", "ui", True)
         # center timer seal + 4-floor Sunset Pavilion navigator strip
         secs = max(0, math.ceil(arena.time_left_ticks / TICK_RATE))
         cx, cy = ARENA_WIDTH // 2, 34
         pygame.draw.circle(out, (*C["paper_card"],), (cx, cy), 27)
-        pygame.draw.circle(out, C["ink_dark"], (cx, cy), 27, 3)
-        pygame.draw.circle(out, C["ink_light"], (cx, cy), 22, 1)
+        pygame.draw.circle(out, C["ink_mid"], (cx, cy), 27, 1)
+        pygame.draw.circle(out, C["vermilion"], (cx, cy), 23, 1)
         tcol = C["red_parry"] if secs <= 10 else C["ink_dark"]
         self.text(out, f"{secs}", 26, tcol, (cx, cy - 1), "center", "brush", True)
         if tel.game_mode == GameMode.SHOWDOWN_PVE:
@@ -1915,34 +1917,40 @@ class InkRenderer:
         for fid in range(4):
             fr = pygame.Rect(fx0 + fid * (fw + fgap), 80, fw, 20)
             is_p1 = fid == p1_fl
-            pygame.draw.rect(out, C["p1_accent"] if is_p1 else C["paper_card"], fr, border_radius=6)
-            pygame.draw.rect(out, C["ink_dark"] if is_p1 else C["ink_light"], fr, 1, border_radius=6)
+            pygame.draw.rect(out, C["ink_dark"] if is_p1 else C["paper_card"], fr, border_radius=3)
+            pygame.draw.rect(out, C["ink_dark"] if is_p1 else C["ink_wash"], fr, 1, border_radius=3)
             self.text(out, FLOOR_LAYOUTS[fid].short_tag, 11, C["paper_card"] if is_p1 else C["ink_mid"], fr.center, "center", "ui", is_p1)
             if fid == p2_fl:
                 pygame.draw.circle(out, C["red_parry"], (fr.right - 5, fr.y + 5), 4)
         # Dojo Tutorial banner
         if tel.game_mode == GameMode.DOJO_TUTORIAL and tel.dojo_step_title:
             ban = pygame.Rect(ARENA_WIDTH // 2 - 280, 108, 560, 62)
-            pygame.draw.rect(out, C["paper_card"], ban, border_radius=10)
-            pygame.draw.rect(out, C["grapple_cyan"], ban, 2, border_radius=10)
-            self.text(out, f"{tel.dojo_step_title}   |   {tel.dojo_progress}", 14, C["grapple_cyan"], (ban.centerx, ban.y + 18), "center", "ui", True)
+            pygame.draw.rect(out, C["paper_card"], ban, border_radius=4)
+            pygame.draw.rect(out, C["ink_light"], ban, 1, border_radius=4)
+            pygame.draw.line(out, C["vermilion"], (ban.x + 18, ban.y + 8), (ban.right - 18, ban.y + 8), 2)
+            self.text(out, f"{tel.dojo_step_title}   |   {tel.dojo_progress}", 14, C["ink_dark"], (ban.centerx, ban.y + 20), "center", "ui", True)
             self.text(out, tel.dojo_step_hint, 13, C["ink_dark"], (ban.centerx, ban.y + 42), "center", "ui")
         elif tel.ready_ticks > 0:
             ban = pygame.Rect(ARENA_WIDTH // 2 - 140, 118, 280, 44)
-            pygame.draw.rect(out, C["paper_card"], ban, border_radius=10)
-            pygame.draw.rect(out, C["p1_accent"], ban, 2, border_radius=10)
-            self.text(out, "比武开始 · 请接招", 24, C["p1_accent"], ban.center, "center", "brush", True)
+            pygame.draw.rect(out, C["paper_card"], ban, border_radius=4)
+            pygame.draw.rect(out, C["ink_light"], ban, 1, border_radius=4)
+            self.text(out, "比武开始 · 请接招", 24, C["ink_dark"], ban.center, "center", "brush", True)
         if tel.slow_motion:
             self.text_outlined(out, "慢放", 20, C["blue_focus"], C["paper_card"], (cx, 118), "center", "brush")
         if tel.spectator_mode:
-            self.text_outlined(out, "观战模式 AI vs AI", 18, C["p2_accent"], C["paper_card"], (cx, 142 if tel.slow_motion else 118), "center", "brush")
+            sy = 142 if tel.slow_motion else 120
+            sw = get_font(15, "ui", True).size("观战模式 AI vs AI")[0] + 24
+            srect = pygame.Rect(cx - sw // 2, sy - 12, sw, 24)
+            pygame.draw.rect(out, C["paper_card"], srect, border_radius=3)
+            pygame.draw.rect(out, C["ink_wash"], srect, 1, border_radius=3)
+            self.text(out, "观战模式 AI vs AI", 15, C["vermilion"], (cx, sy), "center", "ui", True)
         # Bottom-left live input pill
         if not tel.spectator_mode and not arena.match_over:
             act_txt = "输入响应: " + (" ".join(tel.active_keys) if tel.active_keys else "就绪 (WASD/左键/右键/空格/Q+左键/C/F/V · ESC暂停)")
             tw = get_font(12, "ui", True).size(act_txt)[0]
             pb = pygame.Rect(14, ARENA_HEIGHT - 32, tw + 16, 24)
-            pygame.draw.rect(out, C["p1_accent"] if tel.active_keys else C["paper_card"], pb, border_radius=12)
-            pygame.draw.rect(out, C["ink_dark"], pb, 1, border_radius=12)
+            pygame.draw.rect(out, C["ink_dark"] if tel.active_keys else C["paper_card"], pb, border_radius=3)
+            pygame.draw.rect(out, C["ink_light"], pb, 1, border_radius=3)
             self.text(out, act_txt, 12, C["paper_card"] if tel.active_keys else C["ink_mid"], pb.center, "center", "ui", True)
 
     def _draw_bar_dir(self, out, rect, frac, color, left, trail=None) -> None:
@@ -1959,17 +1967,17 @@ class InkRenderer:
         W = PANEL_WIDTH - 22
         # --- title seal ---
         r = pygame.Rect(X, 10, W, 58)
-        self._card(out, r, accent=C["red_parry"])
+        self._card(out, r, accent=C["vermilion"])
         self.text(out, "永劫无间2D", 28, C["ink_dark"], (X + 14, 13), "topleft", "brush", True)
         self.text(out, "· NARAKA 2D ·", 13, C["ink_mid"], (X + 16, 47), "topleft", "ui", True)
         seal = pygame.Rect(r.right - 48, r.y + 9, 40, 40)
-        pygame.draw.rect(out, C["red_parry"], seal, border_radius=5)
+        pygame.draw.rect(out, C["vermilion"], seal, border_radius=3)
         pygame.draw.rect(out, C["paper_card"], seal.inflate(-8, -8), 2, border_radius=3)
         self.text(out, "剑", 26, C["paper_card"], seal.center, "center", "brush", True)
 
         # --- AI mode + latency badge ---
         r = pygame.Rect(X, 76, W, 108)
-        self._card(out, r, accent=C["blue_focus"])
+        self._card(out, r, accent=C["indigo"])
         chips = ((AIMode.RULE_FSM, "1 FSM"), (AIMode.CHEAT_0MS, "2 0ms作弊"), (AIMode.FAIR_200MS_PPO, "3 200ms公平PPO"))
         cx = r.x + 10
         for mode, lab in chips:
@@ -1977,29 +1985,26 @@ class InkRenderer:
             cr = pygame.Rect(cx, r.y + 8, w, 22)
             on = tel.ai_mode == mode
             if on:
-                col = C["red_parry"] if mode == AIMode.CHEAT_0MS else C["ink_dark"]
-                pygame.draw.rect(out, col, cr, border_radius=11)
+                col = C["vermilion"] if mode == AIMode.CHEAT_0MS else C["ink_dark"]
+                pygame.draw.rect(out, col, cr, border_radius=3)
                 self.text(out, lab, 12, C["paper_card"], cr.center, "center", "ui", True)
             else:
-                pygame.draw.rect(out, C["ink_light"], cr, 1, border_radius=11)
+                pygame.draw.rect(out, C["ink_wash"], cr, 1, border_radius=3)
                 self.text(out, lab, 12, C["ink_mid"], cr.center, "center", "ui", False)
             cx += w + 4
         ms = int(tel.effective_delay_ms)
         badge = pygame.Rect(r.x + 10, r.y + 36, r.w - 20, 48)
+        pygame.draw.rect(out, C["paper_panel"], badge, border_radius=3)
+        pygame.draw.rect(out, C["ink_wash"], badge, 1, border_radius=3)
         if ms <= 0:
             pulse = 0.5 + 0.5 * math.sin(self.frame * 0.18)
-            pygame.draw.rect(out, mix(C["red_parry"], (255, 90, 70), pulse * 0.4), badge, border_radius=8)
-            pygame.draw.rect(out, C["ink_dark"], badge, 2, border_radius=8)
-            tri = [(badge.x + 26, badge.y + 8), (badge.x + 8, badge.y + 40), (badge.x + 44, badge.y + 40)]
-            pygame.draw.polygon(out, C["paper_card"], tri)
-            self.text(out, "!", 24, C["red_parry"], (badge.x + 26, badge.y + 28), "center", "ui", True)
-            self.text(out, "0 ms 作弊", 30, C["paper_card"], (badge.x + 56, badge.centery), "midleft", "ui", True)
+            pygame.draw.rect(out, mix(C["vermilion"], (255, 90, 70), pulse * 0.35), (badge.x, badge.y, 5, badge.h), border_radius=2)
+            self.text(out, "0 ms", 32, C["vermilion"], (badge.x + 16, badge.centery), "midleft", "ui", True)
+            self.text(out, "读指令作弊", 14, C["vermilion"], (badge.right - 12, badge.centery), "midright", "ui", True)
         else:
-            col = mix(C["hp_green"], C["blue_focus"], 0.45)
-            pygame.draw.rect(out, col, badge, border_radius=8)
-            pygame.draw.rect(out, C["ink_dark"], badge, 2, border_radius=8)
-            self.text(out, f"{ms} ms", 32, C["paper_card"], (badge.x + 14, badge.centery), "midleft", "ui", True)
-            self.text(out, "人类级反应延迟", 14, (230, 242, 235), (badge.right - 12, badge.centery), "midright", "ui", True)
+            pygame.draw.rect(out, C["indigo"], (badge.x, badge.y, 5, badge.h), border_radius=2)
+            self.text(out, f"{ms} ms", 32, C["ink_dark"], (badge.x + 16, badge.centery), "midleft", "ui", True)
+            self.text(out, "人类级反应延迟", 14, C["ink_mid"], (badge.right - 12, badge.centery), "midright", "ui", True)
         self.text(out, tel.ai_label or "", 12, C["ink_mid"], (r.x + 12, r.bottom - 18), "topleft", "ui")
 
         # --- GRU playstyle ---
@@ -2012,23 +2017,24 @@ class InkRenderer:
             y = r.y + 34 + k * 27
             is_top = k == top
             if is_top:
-                pygame.draw.rect(out, mix(C["blue_tier2"], C["paper_card"], 0.75), (r.x + 6, y - 3, r.w - 12, 25), border_radius=5)
-                pygame.draw.polygon(out, C["red_parry"], [(r.x + 12, y + 9), (r.x + 18, y + 3), (r.x + 24, y + 9), (r.x + 18, y + 15)])
+                pygame.draw.rect(out, C["vermilion_wash"], (r.x + 6, y - 3, r.w - 12, 25), border_radius=3)
+                pygame.draw.polygon(out, C["vermilion"], [(r.x + 12, y + 9), (r.x + 18, y + 3), (r.x + 24, y + 9), (r.x + 18, y + 15)])
             self.text(out, STYLE_NAMES_CN[k], 13, C["ink_dark"] if is_top else C["ink_mid"], (r.x + 28, y + 9), "midleft", "ui", is_top)
-            bar = pygame.Rect(r.x + 130, y + 2, 112, 14)
+            bar = pygame.Rect(r.x + 130, y + 4, 112, 10)
             self._hbar(out, bar, probs[k], C["ink_dark"] if is_top else C["ink_light"], border=C["ink_light"])
             self.text(out, f"{int(round(probs[k] * 100))}%", 12, C["ink_dark"], (r.right - 8, y + 9), "midright", "ui", True)
 
         # --- PPO intent top-3 + visible Counter-Tactic readout ---
         r = pygame.Rect(X, 348, W, 112)
-        self._card(out, r, "AI 实时策略 · 反制战术", C["blue_focus"])
+        self._card(out, r, "AI 实时策略 · 反制战术", C["indigo"])
         tactic = tel.counter_tactic_label or "均衡立回观察"
         tb = pygame.Rect(r.x + 10, r.y + 28, r.w - 20, 22)
-        t_col = C["red_parry"] if "0ms" in tactic else (C["hp_green"] if "新手" in tactic else C["p1_accent"])
-        pygame.draw.rect(out, t_col, tb, border_radius=6)
-        self.text(out, tactic, 12, C["paper_card"], tb.center, "center", "ui", True)
+        t_col = C["vermilion"] if "0ms" in tactic else C["indigo"]
+        pygame.draw.rect(out, C["paper_panel"], tb, border_radius=3)
+        pygame.draw.rect(out, t_col, (tb.x, tb.y, 5, tb.h), border_radius=2)
+        self.text(out, tactic, 12, C["ink_dark"], tb.center, "center", "ui", True)
         ap = sorted(tel.action_probs, key=lambda p: -p[1])[:2]
-        palette = [C["blue_focus"], C["grapple_cyan"]]
+        palette = [C["indigo"], C["ink_light"]]
         for k in range(2):
             y = r.y + 58 + k * 24
             if k < len(ap):
@@ -2043,10 +2049,11 @@ class InkRenderer:
         # --- DDA slider ---
         r = pygame.Rect(X, 468, W, 92)
         dda_title = "DDA 智能调难" if tel.deep_ai_active else "DDA 调难（PPO 对手时启用）"
-        self._card(out, r, dda_title, C["dodge_gold"] if tel.deep_ai_active else C["ink_light"])
+        self._card(out, r, dda_title, C["ochre_gold"] if tel.deep_ai_active else C["ink_light"])
         ob = pygame.Rect(r.right - 62, r.y + 6, 52, 20)
-        pygame.draw.rect(out, C["hp_green"] if tel.dda_enabled else C["ink_light"], ob, border_radius=10)
-        self.text(out, "ON" if tel.dda_enabled else "OFF", 12, C["paper_card"], ob.center, "center", "ui", True)
+        pygame.draw.rect(out, C["ink_dark"] if tel.dda_enabled else C["paper_card"], ob, border_radius=3)
+        pygame.draw.rect(out, C["ink_dark"] if tel.dda_enabled else C["ink_light"], ob, 1, border_radius=3)
+        self.text(out, "ON" if tel.dda_enabled else "OFF", 12, C["paper_card"] if tel.dda_enabled else C["ink_mid"], ob.center, "center", "ui", True)
         track = pygame.Rect(r.x + 16, r.y + 44, r.w - 32, 10)
         for xi in range(track.w):
             t = xi / max(1, track.w - 1)
@@ -2059,8 +2066,8 @@ class InkRenderer:
         pygame.draw.polygon(out, C["ink_dark"], [(mx, track.y - 2), (mx - 7, track.y - 12), (mx + 7, track.y - 12)])
         pygame.draw.circle(out, C["paper_card"], (mx, track.centery), 7)
         pygame.draw.circle(out, C["ink_dark"], (mx, track.centery), 7, 3)
-        self.text(out, "新手喂招", 12, C["hp_green"], (track.x, track.bottom + 6), "topleft", "ui", True)
-        self.text(out, "流派反制", 12, C["hp_red"], (track.right, track.bottom + 6), "topright", "ui", True)
+        self.text(out, "新手喂招", 12, C["ink_mid"], (track.x, track.bottom + 6), "topleft", "ui", True)
+        self.text(out, "流派反制", 12, C["ink_mid"], (track.right, track.bottom + 6), "topright", "ui", True)
         self.text(out, tel.dda_label or "", 13, C["ink_dark"], (r.centerx, track.bottom + 6), "midtop", "ui", True)
 
         # --- status chips ---
@@ -2070,15 +2077,15 @@ class InkRenderer:
         for lab, on in chips2:
             w = (W - 8 - 62) // 3
             cr = pygame.Rect(cx, y, w, 24)
-            pygame.draw.rect(out, C["ink_dark"] if on else C["paper_card"], cr, border_radius=12)
-            pygame.draw.rect(out, C["ink_dark"] if on else C["ink_light"], cr, 1, border_radius=12)
+            pygame.draw.rect(out, C["ink_dark"] if on else C["paper_card"], cr, border_radius=3)
+            pygame.draw.rect(out, C["ink_dark"] if on else C["ink_wash"], cr, 1, border_radius=3)
             self.text(out, lab, 12, C["paper_card"] if on else C["ink_mid"], cr.center, "center", "ui", on)
             cx += w + 4
         fps_r = pygame.Rect(cx, y, 58, 24)
         fcol = C["hp_green"] if tel.fps >= 55 else C["dodge_gold"] if tel.fps >= 40 else C["hp_red"]
-        pygame.draw.rect(out, C["paper_card"], fps_r, border_radius=12)
-        pygame.draw.rect(out, fcol, fps_r, 2, border_radius=12)
-        self.text(out, f"{int(round(tel.fps))} FPS", 12, fcol, fps_r.center, "center", "ui", True)
+        pygame.draw.rect(out, C["paper_card"], fps_r, border_radius=3)
+        pygame.draw.rect(out, C["ink_wash"], fps_r, 1, border_radius=3)
+        self.text(out, f"{int(round(tel.fps))} FPS", 12, C["ink_mid"], fps_r.center, "center", "ui", True)
 
         # --- hotkey legend ---
         r = pygame.Rect(X, 600, W, 112)
