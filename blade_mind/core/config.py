@@ -304,6 +304,10 @@ STYLE_NAMES_CN: Tuple[str, ...] = (
 # ---------------------------------------------------------------------------
 # Xuan-Paper Ink Palette & High-Contrast Move Color Coding
 # ---------------------------------------------------------------------------
+# Ink-wash design system: xuan paper + ink + vermilion seal red are the UI
+# identity; indigo is reserved for blue-focus semantics, ochre gold for sparse
+# highlights. Saturated hues below stay gameplay signals only (parry red,
+# grapple teal, awaken flame) and must not leak into chrome/buttons/badges.
 COLOR_PALETTE: Dict[str, Tuple[int, int, int]] = {
     "paper_bg": (244, 239, 230),
     "paper_panel": (236, 229, 217),
@@ -312,6 +316,10 @@ COLOR_PALETTE: Dict[str, Tuple[int, int, int]] = {
     "ink_mid": (82, 78, 72),
     "ink_light": (168, 160, 148),
     "ink_wash": (222, 215, 203),
+    "vermilion": (178, 52, 38),      # 朱砂 — primary UI accent / seal
+    "vermilion_wash": (240, 222, 214),
+    "indigo": (44, 74, 110),         # 靛蓝 — blue-focus semantics, muted for UI
+    "ochre_gold": (176, 132, 56),    # 赭金 — sparse highlight only
     "pillar_fill": (118, 114, 108),
     "pillar_rim": (62, 58, 54),
     "wall_fill": (102, 88, 74),
