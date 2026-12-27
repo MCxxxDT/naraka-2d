@@ -521,6 +521,7 @@ class CombatEngine:
         f.parry_recovery = False
         f.parry_succeeded = False
         f.blue_armor = False
+        f.post_grapple_buff_active = False
         f.has_hit_current_swing = False
         f.aoe_triggered = False
 
@@ -539,6 +540,7 @@ class CombatEngine:
         f.parry_recovery = False
         f.parry_succeeded = False
         f.blue_armor = False
+        f.post_grapple_buff_active = False
         f.has_hit_current_swing = False
         f.aoe_triggered = False
         f.clear_grapple()
@@ -558,6 +560,7 @@ class CombatEngine:
         f.parry_active = False
         f.parry_recovery = False
         f.blue_armor = False
+        f.post_grapple_buff_active = False
         f.has_hit_current_swing = True
         f.clear_grapple()
 
@@ -574,6 +577,7 @@ class CombatEngine:
         f.combo_step = 0
         f.heal_ticks = 0
         f.blue_armor = False
+        f.post_grapple_buff_active = False
         f.parry_active = False
         f.parry_recovery = False
         f.clear_grapple()
@@ -629,8 +633,9 @@ class CombatEngine:
             f.stamina = max(0.0, f.stamina - spec.stamina_cost)
             f.stamina_regen_pause_ticks = max(f.stamina_regen_pause_ticks, 14)
 
-        # True Blue Armor on Blue attacks AND on Feisuo Souljade post-grapple strike!
+        # True Blue Armor + +25% damage on the single strike triggered after Feisuo grapple!
         force_blue = f.post_grapple_blue_ticks > 0
+        f.post_grapple_buff_active = force_blue
         f.blue_armor = spec.is_blue or force_blue
         if force_blue:
             f.post_grapple_blue_ticks = 0
@@ -1376,9 +1381,10 @@ class CombatEngine:
             # 3. Soul Bloom (返魂花) pickup
             for b in self._blooms:
                 if b.active and b.floor == f.floor and math.hypot(f.x - b.x, f.y - b.y) <= SOUL_BLOOM_RADIUS + FIGHTER_RADIUS:
-                    if f.hp < f.max_hp - 5.0 or f.heal_charges < HEAL_MAX_CHARGES:
+                    max_heal_charges = HEAL_MAX_CHARGES + (1 if f.has_jade("qingnang") else 0)
+                    if f.hp < f.max_hp - 5.0 or f.heal_charges < max_heal_charges:
                         healed = f.heal(SOUL_BLOOM_HEAL)
-                        f.heal_charges = min(HEAL_MAX_CHARGES + (1 if f.has_jade("qingnang") else 0), f.heal_charges + 1)
+                        f.heal_charges = min(max_heal_charges, f.heal_charges + 1)
                         b.active = False
                         b.respawn_ticks = SOUL_BLOOM_RESPAWN_TICKS
                         self._record_event(

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from blade_mind.coach.html_report import HTMLReportGenerator
-from blade_mind.core.config import TICK_RATE
+from blade_mind.core.config import EXECUTION_SPEC, TICK_RATE
 from blade_mind.core.types import CoachReview, MatchSummary
 
 _DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -363,7 +363,7 @@ def _build_local_review(summary: MatchSummary) -> CoachReview:
             (
                 82,
                 f"振刀手感极佳（成功 {p1_parry_ok} 次），但处决仅落实 {p1_exec} 次："
-                "振中瞬间切记衔接左/右键触发突进处决斩，把 240 伤爆发吃满。",
+                f"振中瞬间切记衔接左/右键触发突进处决斩，把 {int(EXECUTION_SPEC.damage)} 伤爆发吃满。",
             )
         )
     elif p1_parry_ok >= 2 and p1_exec >= p1_parry_ok:

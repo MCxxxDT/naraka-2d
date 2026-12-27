@@ -471,3 +471,33 @@ def test_headless_throughput_above_2000_ticks_per_sec() -> None:
     elapsed = time.perf_counter() - t0
     tps = n_ticks / max(1e-6, elapsed)
     assert tps > 2000.0, f"Throughput too low: {tps:.1f} ticks/s"
+
+
+def test_feisuo_souljade_post_grapple_strike_applies_damage_bonus_and_blue_armor() -> None:
+    """Feisuo next strike after grapple must keep BOTH blue armor and +25% damage until hit."""
+    engine = CombatEngine(seed=101)
+    engine.reset(seed=101, single_round=True, p1_souljades=("feisuo",))
+    _place_fighters(engine, 440.0, 360.0, 510.0, 360.0)
+    engine.fighters[0].post_grapple_blue_ticks = 180
+    hp_before = engine.fighters[1].hp
+    for t in range(30):
+        c0 = ActionCommand(MoveDir.IDLE, CombatAction.WHITE_ATTACK if t == 0 else CombatAction.NONE)
+        snap, _ = engine.step(c0, IDLE)
+        if t == 0:
+            assert snap.fighters[0].blue_armor is True
+            assert snap.fighters[0].post_grapple_blue_ticks == 0
+    dmg = hp_before - engine.fighters[1].hp
+    assert abs(dmg - 38.0 * 1.25) < 0.1
+
+
+def test_qingnang_souljade_allows_soul_bloom_pickup_at_three_charges() -> None:
+    """With Qingnang (max 4 healing pills), full-HP player at 3/4 charges can still pick up Soul Bloom."""
+    engine = CombatEngine(seed=102)
+    engine.reset(seed=102, single_round=True, p1_souljades=("qingnang",))
+    engine.fighters[0].heal_charges = 3
+    engine.fighters[0].hp = engine.fighters[0].max_hp
+    bloom = engine._blooms[0]
+    engine.fighters[0].x, engine.fighters[0].y = bloom.x, bloom.y
+    engine.step(IDLE, IDLE)
+    assert engine.fighters[0].heal_charges == 4
+    assert bloom.active is False

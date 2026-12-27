@@ -39,6 +39,8 @@ class DDAController:
         self._damage_taken_streak: float = 0.0
         self._last_opp_hp: float = 1000.0
         self._last_ai_hp: float = 1000.0
+        self._last_opp_max_hp: float = 1000.0
+        self._last_ai_max_hp: float = 1000.0
         self._last_opp_state: FighterState = FighterState.IDLE
         self._tick_counter: int = 0
 
@@ -64,6 +66,8 @@ class DDAController:
         self._damage_taken_streak = 0.0
         self._last_opp_hp = 1000.0
         self._last_ai_hp = 1000.0
+        self._last_opp_max_hp = 1000.0
+        self._last_ai_max_hp = 1000.0
         self._last_opp_state = FighterState.IDLE
         self._tick_counter = 0
 
@@ -72,6 +76,8 @@ class DDAController:
         self._damage_taken_streak = 0.0
         self._last_opp_hp = 1000.0
         self._last_ai_hp = 1000.0
+        self._last_opp_max_hp = 1000.0
+        self._last_ai_max_hp = 1000.0
         self._last_opp_state = FighterState.IDLE
         self._tick_counter = 0
 
@@ -182,6 +188,8 @@ class DDAController:
 
         self._last_opp_hp = opp_f.hp
         self._last_ai_hp = ai_f.hp
+        self._last_opp_max_hp = max(1.0, opp_f.max_hp)
+        self._last_ai_max_hp = max(1.0, ai_f.max_hp)
         self._last_opp_state = opp_f.state
 
         if self.enabled and (self._tick_counter % 15 == 0):
@@ -241,8 +249,8 @@ class DDAController:
                     self._ai_heals_completed += 1
 
         if self.enabled and changed:
-            opp_ratio = self._last_opp_hp / 1000.0
-            ai_ratio = self._last_ai_hp / 1000.0
+            opp_ratio = self._last_opp_hp / max(1.0, self._last_opp_max_hp)
+            ai_ratio = self._last_ai_hp / max(1.0, self._last_ai_max_hp)
             target = self._compute_target_level(opp_ratio, ai_ratio)
             self._ema_update(target, alpha_scale=0.6)
 

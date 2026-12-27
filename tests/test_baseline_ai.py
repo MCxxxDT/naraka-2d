@@ -297,3 +297,21 @@ class TestDDAController:
         assert dda.policy_temperature < 0.95
         assert dda.style_counter_strength >= 0.70
         assert dda.get_label() == "流派反制"
+
+    def test_record_events_uses_actual_max_hp_for_showdown_boss(self) -> None:
+        from dataclasses import replace
+
+        dda = DDAController(enabled=True)
+        p1 = _make_fighter(0, hp=1000.0)
+        boss = replace(_make_fighter(1, hp=1000.0), hp=1180.0, max_hp=1180.0)
+        dda.update_tick(p1, boss)
+        assert dda._last_ai_max_hp == pytest.approx(1180.0)
+        # With equal full HP ratios (1.0 vs 1.0) and a single non-skewing parry event,
+        # ratio must NOT exceed 1.0 as it did with hardcoded /1000.0.
+        dda_ref = DDAController(enabled=True)
+        boss_1000 = _make_fighter(1, hp=1000.0)
+        dda_ref.update_tick(p1, boss_1000)
+        ev = [CombatEvent(tick=1, event_type=EventType.PARRY_SUCCESS, actor_id=0, target_id=1)]
+        dda.record_events(ev, opp_id=0, ai_id=1)
+        dda_ref.record_events(ev, opp_id=0, ai_id=1)
+        assert dda.dda_level == pytest.approx(dda_ref.dda_level, abs=1e-6)

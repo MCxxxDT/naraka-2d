@@ -293,3 +293,30 @@ def test_html_report_offline_svg_and_content(
     assert review.title in html_text
     assert review.wuxia_comment in html_text
     assert "本地武侠复盘引擎" in html_text
+
+
+def test_local_review_execution_damage_matches_config() -> None:
+    from blade_mind.core.config import EXECUTION_SPEC
+
+    stats = RoundStats(
+        rounds_played=2,
+        scores=[2, 0],
+        winner_id=0,
+        parry_attempts=[2, 0],
+        parry_successes=[2, 0],
+        execution_hits=[0, 0],
+    )
+    summary = MatchSummary(
+        ai_mode_name="200ms 公平深度 AI (PPO+GRU)",
+        ai_delay_ms=200,
+        dda_enabled=True,
+        dda_level=0.5,
+        detected_style="龟缩振刀流",
+        style_probs=(0.1, 0.1, 0.7, 0.1),
+        stats=stats,
+    )
+    review = AsyncLLMCoach().generate_sync(summary, auto_export_html=False)
+    exec_tips = [t for t in review.tactical_tips if "处决" in t]
+    assert exec_tips
+    assert f"{int(EXECUTION_SPEC.damage)} 伤" in exec_tips[0]
+    assert "240 伤" not in exec_tips[0]

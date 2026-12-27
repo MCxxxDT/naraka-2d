@@ -78,6 +78,7 @@ class Fighter:
         self.max_aegis: float = 0.0
         self.aegis_broken_ticks: int = 0
         self.post_grapple_blue_ticks: int = 0
+        self.post_grapple_buff_active: bool = False
         self.souljades: List[str] = []
 
         self.parry_active: bool = False
@@ -173,6 +174,7 @@ class Fighter:
         self.aegis = float(max_aegis)
         self.aegis_broken_ticks = 0
         self.post_grapple_blue_ticks = 0
+        self.post_grapple_buff_active = False
 
         self.parry_active = False
         self.parry_recovery = False
@@ -200,7 +202,7 @@ class Fighter:
     @property
     def dmg_mult(self) -> float:
         m = AWAKEN_DMG_MULT if self.awakened_ticks > 0 else 1.0
-        if self.post_grapple_blue_ticks > 0:
+        if self.post_grapple_blue_ticks > 0 or self.post_grapple_buff_active:
             m *= 1.25
         return m
 
