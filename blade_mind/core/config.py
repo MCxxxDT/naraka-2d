@@ -309,49 +309,52 @@ STYLE_NAMES_CN: Tuple[str, ...] = (
 )
 
 # ---------------------------------------------------------------------------
-# Xuan-Paper Ink Palette & High-Contrast Move Color Coding
+# Dark Dusk Sumi-e & Crimson Sunset Palette (暮色玄墨 + 赤阳朱砂 × 狂草绯弧)
 # ---------------------------------------------------------------------------
-# Ink-wash design system: xuan paper + ink + vermilion seal red are the UI
-# identity; indigo is reserved for blue-focus semantics, ochre gold for sparse
-# highlights. Saturated hues below stay gameplay signals only (parry red,
-# grapple teal, awaken flame) and must not leak into chrome/buttons/badges.
+# Deep obsidian-slate arenas keep visual noise calm so the six combat signals
+# (silver-ivory white slash, electric azure blue focus, blazing gold tier-2,
+# crimson red parry, amber dodge, cyan grapple, jade heal) pop with stark
+# cinematic contrast.
 COLOR_PALETTE: Dict[str, Tuple[int, int, int]] = {
-    "paper_bg": (244, 239, 230),
-    "paper_panel": (236, 229, 217),
-    "paper_card": (249, 246, 240),
-    "ink_dark": (28, 28, 30),
-    "ink_mid": (82, 78, 72),
-    "ink_light": (168, 160, 148),
-    "ink_wash": (222, 215, 203),
-    "vermilion": (178, 52, 38),      # 朱砂 — primary UI accent / seal
-    "vermilion_wash": (240, 222, 214),
-    "indigo": (44, 74, 110),         # 靛蓝 — blue-focus semantics, muted for UI
-    "ochre_gold": (176, 132, 56),    # 赭金 — sparse highlight only
-    "pillar_fill": (118, 114, 108),
-    "pillar_rim": (62, 58, 54),
-    "wall_fill": (102, 88, 74),
-    "wall_rim": (56, 46, 38),
-    "bamboo_fill": (74, 128, 92),
-    "bamboo_rim": (42, 86, 58),
-    "portal_gold": (196, 146, 54),
-    "bloom_jade": (42, 168, 126),
-    "aegis_silver": (212, 222, 236),
-    "aegis_rim": (90, 118, 152),
-    # Six High-Contrast Move Colors
-    "white_blade": (28, 28, 30),
-    "blue_focus": (29, 95, 214),
-    "blue_tier2": (245, 194, 66),
-    "red_parry": (217, 43, 43),
-    "dodge_gold": (230, 155, 0),
-    "grapple_cyan": (15, 118, 110),
-    "awaken_flame": (234, 88, 12),
-    "heal_jade": (38, 158, 102),
+    # Surfaces & ink hierarchy (dark dusk theme; legacy key names preserved)
+    "paper_bg": (18, 21, 28),          # Deep dusk obsidian canvas
+    "paper_panel": (22, 25, 33),       # Translucent ink drawer / bar base
+    "paper_card": (29, 33, 43),        # Elevated dark lacquer plate
+    "ink_dark": (242, 235, 222),       # Warm ivory primary ink text (high contrast on dark!)
+    "ink_mid": (176, 168, 156),        # Muted ash-ivory secondary text
+    "ink_light": (88, 92, 104),        # Hairline frame / subtle rule
+    "ink_wash": (42, 46, 58),          # Subtle dark wash fill / track
+    "vermilion": (208, 62, 46),        # 朱砂赤阳 — primary UI accent / seal
+    "vermilion_wash": (64, 30, 30),    # Deep crimson wash highlight
+    "indigo": (78, 134, 206),          # 靛蓝 — blue-focus accent, crisp on dark
+    "ochre_gold": (214, 166, 78),      # 赭金 — sparse antique gold highlight
+    "obsidian": (12, 14, 19),          # Pure deep shadow ink
+    # World architecture
+    "pillar_fill": (74, 72, 78),
+    "pillar_rim": (28, 26, 30),
+    "wall_fill": (66, 54, 48),
+    "wall_rim": (28, 22, 20),
+    "bamboo_fill": (52, 118, 86),
+    "bamboo_rim": (26, 68, 48),
+    "portal_gold": (222, 168, 72),
+    "bloom_jade": (52, 214, 156),
+    "aegis_silver": (216, 228, 244),
+    "aegis_rim": (146, 178, 218),
+    # Six High-Contrast Combat Signals (vivid against dark stone!)
+    "white_blade": (236, 240, 246),    # Crisp steel-ivory slash
+    "blue_focus": (58, 148, 255),      # Electric azure blue focus
+    "blue_tier2": (255, 206, 82),      # Blazing solar gold tier-2
+    "red_parry": (240, 62, 58),        # Vivid crimson parry
+    "dodge_gold": (250, 178, 46),      # Amber-gold dodge / feint
+    "grapple_cyan": (34, 202, 186),    # Bright teal grapple hook
+    "awaken_flame": (255, 118, 38),    # Blazing sunset awakening flame
+    "heal_jade": (56, 210, 138),       # Glowing jade healing pill
     # Fighter Identity Accents
-    "p1_accent": (36, 78, 126),
-    "p2_accent": (148, 42, 42),
-    "hp_green": (46, 133, 85),
-    "hp_red": (196, 54, 54),
-    "stamina_gold": (214, 152, 28),
-    "rage_flame": (224, 92, 26),
-    "ghost_tint": (70, 130, 195),
+    "p1_accent": (68, 138, 214),       # Player: moonlit indigo-cyan haori
+    "p2_accent": (196, 62, 58),        # Enemy: crimson-iron ronin haori
+    "hp_green": (58, 186, 118),
+    "hp_red": (228, 72, 66),
+    "stamina_gold": (238, 176, 52),
+    "rage_flame": (248, 114, 42),
+    "ghost_tint": (96, 178, 255),
 }

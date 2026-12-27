@@ -10,7 +10,7 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-1c1c1e?style=flat-square">
   <img alt="pygame-ce" src="https://img.shields.io/badge/pygame--ce-2.x-b23426?style=flat-square">
   <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-CPU-2c4a6e?style=flat-square">
-  <img alt="Tests 75 passed" src="https://img.shields.io/badge/tests-75%20passed-4a7256?style=flat-square">
+  <img alt="Tests 76 passed" src="https://img.shields.io/badge/tests-76%20passed-4a7256?style=flat-square">
 </p>
 
 **永劫无间2D（BLADE-MIND v2.5）** 是一款 2D 太刀博弈游戏（高校《人工智能与游戏》期末课程项目），把《永劫无间》的核心心理战——白刀、蓝霸体、红振刀、蓄转闪骗振——完整搬进大尺度六层「落日武阁」。对手 AI 不读你的指令：它看到的画面永远比真实战况晚 **200ms**，和人类玩家的反应延迟一致，所以它必须预判你的节奏，也真的能被你的蓄转闪骗到出振。
@@ -48,6 +48,8 @@ uv pip install --python .venv\Scripts\python.exe torch --index-url https://downl
 
 ## 核心机制
 
+- **全屏纯净战斗 + `F2` 滑出 AI 透视抽屉**：默认 **`1280×720` 全屏无遮挡战场**，不常驻剧透 AI 策略概率；按下 **`F2`** 或点击右上角 **`AI透视`** 按钮即可滑出半透明玄墨分析抽屉（切换三档 AI、观察 `-200ms` 延迟虚影、GRU 流派、跨关习战档案与 DDA 调难）。
+- **暮色玄墨 + 赤阳朱砂视觉**：主界面采用离线高清原画（`assets/images/`）搭配无卡片竖排书法菜单、动态余烬落叶与赤阳呼吸光；剑谱融合暗调狂草水墨原画；六层战场配灯笼暖光晕、分层披风/斗笠武侠角色与墨边刀光拖尾。
 - **宽阔闪避空间与跟拍镜头**：庭院直径扩至 **1080px**（面积约为初版 **2.68 倍**），配平滑跟拍镜头与小地图，留出充裕的游走、拉扯与闪避博弈空间。
 - **剑意碑争夺**：庭院、正厅、回廊与演武场定时刷新「剑意碑」，拾取获得 8 秒伤害 `+18%` / 回精 `+35%` 加成（25 秒重生）。
 - **真·蓝霸体**：蓄力 0.08 秒（5 帧）即激活，免疫一切白刀与飞索打断，脚下亮起靛蓝进度环。
@@ -104,7 +106,7 @@ blade_mind/
 └── client/    # 水墨渲染、跟拍镜头与小地图、菜单界面、输入与 31 项程序化音效
 main.py        # 入口：菜单 / 闯关 / 论剑 / 道场
 models/        # 训练好的 PPO 与 GRU 权重
-tests/         # 75 项单元、无头与集成测试
+tests/         # 76 项单元、无头与集成测试
 ```
 
 终局后有异步 LLM 复盘教练生成武侠风战报（OpenAI 兼容接口，无 Key 时自动降级本地模板），按 `H` 查看离线 HTML 战报。
