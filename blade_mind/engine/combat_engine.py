@@ -1,0 +1,1617 @@
+"""v2.0 Headless 60Hz True-Naraka Combat Engine + 4-Floor Sunset Pavilion (zero pygame!)."""
+
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass
+from typing import List, Optional, Sequence, Tuple
+
+from blade_mind.core.config import (
+    AEGIS_BREAK_STUN_TICKS,
+    AEGIS_BROKEN_DMG_MULT,
+    AWAKEN_DURATION_TICKS,
+    BAMBOO_REVEAL_DIST,
+    BLUE_1,
+    BLUE_2,
+    BLUE_ARMOR_CHIP_RATIO,
+    BO3_WINS_NEEDED,
+    BREAK_ACTIVE_TICKS,
+    BREAK_COOLDOWN_TICKS,
+    BREAK_DAMAGE,
+    BREAK_HITSTUN_TICKS,
+    BREAK_KNOCKBACK_PX,
+    BREAK_RADIUS,
+    BREAK_RECOVERY_TICKS,
+    BREAK_STARTUP_TICKS,
+    CHARGE_ARMOR_TICKS,
+    CHARGE_MAX_HOLD_TICKS,
+    CHARGE_MOVE_SPEED,
+    CHARGE_TIER1_TICKS,
+    CHARGE_TIER2_TICKS,
+    CLASH_HITSTOP_TICKS,
+    DISARM_DURATION_TICKS,
+    DODGE_SPEED,
+    DODGE_TOTAL_TICKS,
+    DT,
+    EXECUTION_SPEC,
+    EXECUTION_TRIGGER_RANGE,
+    EXECUTION_WINDOW_TICKS,
+    FEINT_BAIT_WINDOW_TICKS,
+    FIGHTER_RADIUS,
+    FLOOR_TRANSITION_COOLDOWN_TICKS,
+    GRAPPLE_COOLDOWN_TICKS,
+    GRAPPLE_MAX_CHARGES,
+    GRAPPLE_MAX_RANGE,
+    GRAPPLE_MISS_COOLDOWN_TICKS,
+    GRAPPLE_PROJECTILE_SPEED,
+    GRAPPLE_PULL_SPEED,
+    GRAPPLE_RECHARGE_TICKS,
+    GRAPPLE_RETRACT_TICKS,
+    GRAPPLE_STRIKE_DAMAGE,
+    GRAPPLE_STRIKE_HITSTUN,
+    GRAPPLE_TARGET_STUN_TICKS,
+    HEAL_AMOUNT,
+    HEAL_MAX_CHARGES,
+    HEAL_MOVE_SPEED,
+    HEAVY_HITSTOP_TICKS,
+    MAX_DELAY_BUFFER_TICKS,
+    MAX_HP,
+    MAX_RAGE,
+    MOVE_SPEED,
+    PARRY_ACTIVE_TICKS,
+    PARRY_AEGIS_SHATTER,
+    PARRY_ARC_DEG,
+    PARRY_HITSTOP_TICKS,
+    PARRY_STAMINA_COST,
+    PARRY_STARTUP_TICKS,
+    PARRY_TOTAL_TICKS,
+    RAGE_ON_BEING_PARRIED,
+    RAGE_ON_CLASH,
+    RAGE_ON_DEAL_DMG_RATIO,
+    RAGE_ON_PARRY_SUCCESS,
+    RAGE_ON_TAKE_DMG_RATIO,
+    ROUND_END_BANNER_TICKS,
+    ROUND_TIME_LIMIT_TICKS,
+    SOUL_BLOOM_HEAL,
+    SOUL_BLOOM_RADIUS,
+    SOUL_BLOOM_RESPAWN_TICKS,
+    SPAWN_FACINGS,
+    SPAWN_POSITIONS,
+    STAMINA_REGEN_PAUSE_TICKS,
+    STAMINA_REGEN_PER_SEC,
+    TICK_RATE,
+    ULT_ACTIVE_TICKS,
+    ULT_DAMAGE,
+    ULT_HITSTUN_TICKS,
+    ULT_KNOCKBACK_PX,
+    ULT_RADIUS,
+    ULT_RECOVERY_TICKS,
+    ULT_STARTUP_TICKS,
+    WHITE_1,
+    WHITE_2,
+    WHITE_3,
+    AttackSpec,
+)
+from blade_mind.core.delay_buffer import DelayBuffer
+from blade_mind.core.features import (
+    relative_move_to_world,
+    segment_circle_intersects,
+    select_best_escape_pillar,
+)
+from blade_mind.core.types import (
+    ActionCommand,
+    ArenaSnapshot,
+    CombatAction,
+    CombatEvent,
+    EventType,
+    FighterState,
+    MoveDir,
+    RoundStats,
+    SoulBloomSnapshot,
+)
+from blade_mind.core.world_map import (
+    FLOOR_LAYOUTS,
+    clamp_to_floor,
+    get_floor_layout,
+    is_in_bamboo,
+    push_circle_out_of_rect,
+    segment_intersects_rect,
+)
+from blade_mind.engine.fighter import Fighter
+
+_KEY_MOMENT_LIMIT = 12
+
+
+@dataclass
+class _SoulBloomState:
+    floor: int
+    x: float
+    y: float
+    active: bool = True
+    respawn_ticks: int = 0
+
+    def snapshot(self) -> SoulBloomSnapshot:
+        return SoulBloomSnapshot(
+            floor=self.floor,
+            x=self.x,
+            y=self.y,
+            active=self.active,
+            respawn_ticks=self.respawn_ticks,
+        )
+
+
+def _angle_diff(a: float, b: float) -> float:
+    return (a - b + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _fighter_name(fighter_id: int) -> str:
+    return "青衫客(P1)" if fighter_id == 0 else "绛袍客(P2)"
+
+
+class CombatEngine:
+    """Deterministic 60Hz Naraka-style katana simulation with 4-floor Sunset Pavilion."""
+
+    def __init__(
+        self,
+        max_delay_ticks: int = MAX_DELAY_BUFFER_TICKS,
+        seed: Optional[int] = None,
+    ) -> None:
+        self.fighters: Tuple[Fighter, Fighter] = (Fighter(0), Fighter(1))
+        self.delay_buffer: DelayBuffer = DelayBuffer(max_ticks=max_delay_ticks)
+
+        self._rng: random.Random = random.Random(seed)
+        self.seed: Optional[int] = seed
+        self.single_round: bool = False
+        self.multi_floor_enabled: bool = True
+        self._start_floor: int = 0
+        self._p1_souljades: Tuple[str, ...] = ()
+        self._boss_aegis: float = 0.0
+        self._boss_hp: float = MAX_HP
+
+        self._blooms: List[_SoulBloomState] = []
+
+        self.tick: int = 0
+        self.round_index: int = 1
+        self.scores: List[int] = [0, 0]
+        self.time_left_ticks: int = ROUND_TIME_LIMIT_TICKS
+        self.hitstop_ticks: int = 0
+        self.round_over: bool = False
+        self.round_winner: int = -1
+        self.round_banner_ticks: int = 0
+        self.match_over: bool = False
+        self.match_winner: int = -1
+        self.stats: RoundStats = RoundStats()
+
+        self.reset(seed=seed, single_round=False)
+
+    def reset(
+        self,
+        seed: Optional[int] = None,
+        single_round: bool = False,
+        start_floor: int = 0,
+        multi_floor: bool = True,
+        p1_souljades: Sequence[str] = (),
+        boss_aegis: float = 0.0,
+        boss_hp: float = MAX_HP,
+    ) -> ArenaSnapshot:
+        self.seed = seed
+        self._rng = random.Random(seed)
+        self.single_round = single_round
+        self._start_floor = max(0, min(3, int(start_floor)))
+        self.multi_floor_enabled = bool(multi_floor)
+        self._p1_souljades = tuple(p1_souljades)
+        self._boss_aegis = float(boss_aegis)
+        self._boss_hp = float(boss_hp)
+
+        self.tick = 0
+        self.round_index = 1
+        self.scores = [0, 0]
+        self.match_over = False
+        self.match_winner = -1
+        self.round_banner_ticks = 0
+        self.stats = RoundStats()
+
+        return self._start_round()
+
+    def start_next_round(self) -> ArenaSnapshot:
+        if self.match_over:
+            return self.get_snapshot()
+        self.round_index += 1
+        return self._start_round()
+
+    def _init_blooms(self) -> None:
+        self._blooms = []
+        for fid, layout in FLOOR_LAYOUTS.items():
+            if layout.bloom_spawn is not None:
+                self._blooms.append(
+                    _SoulBloomState(
+                        floor=fid,
+                        x=layout.bloom_spawn[0],
+                        y=layout.bloom_spawn[1],
+                        active=True,
+                        respawn_ticks=0,
+                    )
+                )
+
+    def _start_round(self) -> ArenaSnapshot:
+        sf = self._start_floor
+        # Safe per-floor spawn coordinates
+        if sf == 0:
+            p0, p1 = SPAWN_POSITIONS[0], SPAWN_POSITIONS[1]
+        elif sf == 1:
+            p0, p1 = (320.0, 440.0), (640.0, 260.0)
+        elif sf == 2:
+            p0, p1 = (320.0, 430.0), (640.0, 280.0)
+        else:
+            p0, p1 = (310.0, 360.0), (650.0, 360.0)
+
+        self.fighters[0].reset_for_round(
+            p0[0], p0[1], SPAWN_FACINGS[0], floor=sf, max_hp=MAX_HP, max_aegis=0.0, souljades=self._p1_souljades
+        )
+        self.fighters[1].reset_for_round(
+            p1[0], p1[1], SPAWN_FACINGS[1], floor=sf, max_hp=self._boss_hp, max_aegis=self._boss_aegis
+        )
+        self._init_blooms()
+        self.time_left_ticks = ROUND_TIME_LIMIT_TICKS
+        self.hitstop_ticks = 0
+        self.round_over = False
+        self.round_winner = -1
+        self.round_banner_ticks = 0
+
+        snap = self.get_snapshot()
+        self.delay_buffer.reset(snap)
+        return snap
+
+    def get_snapshot(self) -> ArenaSnapshot:
+        p0_layout = get_floor_layout(self.fighters[0].floor)
+        return ArenaSnapshot(
+            tick=self.tick,
+            round_index=self.round_index,
+            scores=(self.scores[0], self.scores[1]),
+            time_left_ticks=self.time_left_ticks,
+            hitstop_ticks=self.hitstop_ticks,
+            fighters=(self.fighters[0].snapshot(), self.fighters[1].snapshot()),
+            pillars=p0_layout.pillars,
+            round_over=self.round_over,
+            round_winner=self.round_winner,
+            match_over=self.match_over,
+            match_winner=self.match_winner,
+            multi_floor_enabled=self.multi_floor_enabled,
+            blooms=tuple(b.snapshot() for b in self._blooms),
+        )
+
+    def _record_event(
+        self,
+        events: List[CombatEvent],
+        event_type: EventType,
+        actor_id: int,
+        target_id: int = -1,
+        value: float = 0.0,
+        x: float = 0.0,
+        y: float = 0.0,
+        detail: str = "",
+        floor: Optional[int] = None,
+    ) -> None:
+        fl = self.fighters[actor_id].floor if (floor is None and actor_id in (0, 1)) else (floor or 0)
+        ev = CombatEvent(
+            tick=self.tick,
+            event_type=event_type,
+            actor_id=actor_id,
+            target_id=target_id,
+            value=value,
+            x=x,
+            y=y,
+            detail=detail,
+            floor=fl,
+        )
+        events.append(ev)
+        self._update_stats(ev)
+
+    def _add_key_moment(self, text: str) -> None:
+        if len(self.stats.key_moments) < _KEY_MOMENT_LIMIT:
+            sec = self.tick / TICK_RATE
+            self.stats.key_moments.append(f"[{sec:4.1f}s] {text}")
+        elif text.startswith("绝杀") or text.startswith("终局") or text.startswith("回合"):
+            self.stats.key_moments[-1] = f"[{self.tick / TICK_RATE:4.1f}s] {text}"
+
+    def _update_stats(self, ev: CombatEvent) -> None:
+        et = ev.event_type
+        a = ev.actor_id
+        s = self.stats
+        if et == EventType.WHITE_HIT and a in (0, 1):
+            s.white_hits[a] += 1
+            s.damage_dealt[a] += ev.value
+        elif et == EventType.BLUE_HIT and a in (0, 1):
+            s.blue_hits[a] += 1
+            s.damage_dealt[a] += ev.value
+        elif et == EventType.BLUE_ARMOR_ABSORB and ev.target_id in (0, 1):
+            s.damage_dealt[ev.target_id] += ev.value
+        elif et == EventType.CLASH:
+            s.clashes += 1
+        elif et == EventType.PARRY_START and a in (0, 1):
+            s.parry_attempts[a] += 1
+        elif et == EventType.PARRY_SUCCESS and a in (0, 1):
+            s.parry_successes[a] += 1
+            self._add_key_moment(f"{_fighter_name(a)} 精准振刀缴械！")
+        elif et == EventType.PARRY_WHIFF and a in (0, 1):
+            s.parry_whiffs[a] += 1
+        elif et == EventType.EXECUTION_HIT and a in (0, 1):
+            s.execution_hits[a] += 1
+            s.damage_dealt[a] += ev.value
+            self._add_key_moment(f"{_fighter_name(a)} 处决反击重创({ev.value:.0f})！")
+        elif et == EventType.DODGE_START and a in (0, 1):
+            s.dodges[a] += 1
+        elif et == EventType.CHARGE_DODGE_CANCEL and a in (0, 1):
+            s.feint_cancels[a] += 1
+        elif et == EventType.FEINT_BAIT_SUCCESS and a in (0, 1):
+            s.feint_baits[a] += 1
+            self._add_key_moment(f"{_fighter_name(a)} 蓄转闪成功骗振！")
+        elif et == EventType.GRAPPLE_HIT_ENEMY and a in (0, 1):
+            s.grapple_enemy_hits[a] += 1
+        elif et == EventType.GRAPPLE_HIT_PILLAR and a in (0, 1):
+            s.grapple_pillar_pulls[a] += 1
+        elif et == EventType.BREAK_F_TRIGGER and a in (0, 1):
+            s.break_f_uses[a] += 1
+            if ev.target_id in (0, 1) and ev.value > 0:
+                s.damage_dealt[a] += ev.value
+        elif et == EventType.ULTIMATE_V_TRIGGER and a in (0, 1):
+            s.ult_v_uses[a] += 1
+            if ev.target_id in (0, 1) and ev.value > 0:
+                s.damage_dealt[a] += ev.value
+            self._add_key_moment(f"{_fighter_name(a)} 怒气觉醒开启无双！")
+        elif et == EventType.HEAL_COMPLETE and a in (0, 1):
+            s.heals_completed[a] += 1
+            self._add_key_moment(f"{_fighter_name(a)} 凝血丸回春(+{ev.value:.0f})！")
+        elif et == EventType.FLOOR_CHANGE and a in (0, 1):
+            s.floor_transitions[a] += 1
+        elif et == EventType.AEGIS_BROKEN and a in (0, 1):
+            s.aegis_breaks[a] += 1
+            self._add_key_moment(f"{_fighter_name(a)} 破罡成功！")
+        elif et == EventType.ROUND_END:
+            s.rounds_played = self.round_index
+            s.scores = [self.scores[0], self.scores[1]]
+            if a in (0, 1):
+                self._add_key_moment(f"回合{self.round_index} {_fighter_name(a)} 胜出！")
+        elif et == EventType.MATCH_END:
+            s.winner_id = a
+            if a in (0, 1):
+                self._add_key_moment(f"终局 {_fighter_name(a)} 夺得论剑魁首！")
+
+    def _compute_move_vec(self, f: Fighter, opp: Fighter, cmd: ActionCommand) -> Tuple[float, float]:
+        if cmd.world_move is not None:
+            wx, wy = cmd.world_move
+            mag = math.hypot(wx, wy)
+            return (wx / mag, wy / mag) if mag > 1.0 else (wx, wy)
+        if cmd.move_dir == MoveDir.IDLE:
+            return (0.0, 0.0)
+        return relative_move_to_world(cmd.move_dir, f.snapshot(), opp.snapshot())
+
+    def _desired_facing(self, f: Fighter, opp: Fighter, cmd: ActionCommand) -> float:
+        if cmd.aim_angle is not None:
+            return cmd.aim_angle
+        if f.floor == opp.floor:
+            dx = opp.x - f.x
+            dy = opp.y - f.y
+            if dx * dx + dy * dy > 1e-6:
+                return math.atan2(dy, dx)
+        return f.facing
+
+    # ------------------------------------------------------------------
+    # Fixed 60Hz Simulation Step
+    # ------------------------------------------------------------------
+    def step(
+        self, cmd0: ActionCommand, cmd1: ActionCommand
+    ) -> Tuple[ArenaSnapshot, List[CombatEvent]]:
+        events: List[CombatEvent] = []
+        self.tick += 1
+
+        if self.match_over:
+            snap = self.get_snapshot()
+            self.delay_buffer.push(snap)
+            return snap, events
+
+        if self.round_over:
+            if not self.single_round:
+                self.round_banner_ticks += 1
+                if self.round_banner_ticks >= ROUND_END_BANNER_TICKS:
+                    self.start_next_round()
+                    return self.get_snapshot(), events
+            snap = self.get_snapshot()
+            self.delay_buffer.push(snap)
+            return snap, events
+
+        if self.hitstop_ticks > 0:
+            self.hitstop_ticks -= 1
+            snap = self.get_snapshot()
+            self.delay_buffer.push(snap)
+            return snap, events
+
+        self.stats.total_ticks += 1
+        self.time_left_ticks = max(0, self.time_left_ticks - 1)
+        cmds = (cmd0, cmd1)
+
+        # 1. Tick cooldowns, grapple spool recharge, stamina regen, blooms
+        for i in (0, 1):
+            f = self.fighters[i]
+            if f.grapple_cd > 0:
+                f.grapple_cd -= 1
+            if f.grapple_charges < GRAPPLE_MAX_CHARGES:
+                f.grapple_recharge_ticks += 1
+                if f.grapple_recharge_ticks >= GRAPPLE_RECHARGE_TICKS:
+                    f.grapple_recharge_ticks = 0
+                    f.grapple_charges += 1
+            else:
+                f.grapple_recharge_ticks = 0
+            if f.break_cd > 0:
+                f.break_cd -= 1
+            if f.awakened_ticks > 0:
+                f.awakened_ticks -= 1
+            if f.can_execute_ticks > 0:
+                f.can_execute_ticks -= 1
+            if f.iframe_ticks > 0:
+                f.iframe_ticks -= 1
+            if f.floor_cd > 0:
+                f.floor_cd -= 1
+            if f.post_grapple_blue_ticks > 0:
+                f.post_grapple_blue_ticks -= 1
+            if f.stamina_regen_pause_ticks > 0:
+                f.stamina_regen_pause_ticks -= 1
+            elif f.state not in (
+                FighterState.DODGE,
+                FighterState.CHARGING,
+                FighterState.WHITE_1,
+                FighterState.WHITE_2,
+                FighterState.WHITE_3,
+            ):
+                f.stamina = min(
+                    f.max_stamina,
+                    f.stamina + STAMINA_REGEN_PER_SEC * f.stamina_regen_mult * DT,
+                )
+            f.vx = 0.0
+            f.vy = 0.0
+
+        for b in self._blooms:
+            if not b.active:
+                b.respawn_ticks -= 1
+                if b.respawn_ticks <= 0:
+                    b.active = True
+                    b.respawn_ticks = 0
+
+        # 2. Advance state timers & process commands
+        for i in (0, 1):
+            self._advance_state_and_apply_command(self.fighters[i], self.fighters[1 - i], cmds[i], events)
+
+        # 3. Integrate motion
+        for i in (0, 1):
+            self._integrate_motion(self.fighters[i], self.fighters[1 - i], cmds[i], events)
+
+        # 4. Resolve per-floor collisions (fighter-fighter, pillars, walls, floor boundary)
+        self._resolve_collisions()
+
+        # 5. Resolve portals (multi-floor transitions), stealth bamboo & Soul Bloom pickups
+        self._resolve_environment(events)
+
+        # 6. Resolve AoE skills (same floor only!)
+        for i in (0, 1):
+            self._resolve_aoe_skills(self.fighters[i], self.fighters[1 - i], events)
+
+        # 7. Resolve melee combat (same floor only!)
+        self._resolve_melee_combat(events)
+
+        # 8. Check KO / Round end
+        self._check_round_end(events)
+
+        snap = self.get_snapshot()
+        self.delay_buffer.push(snap)
+        return snap, events
+
+    # ------------------------------------------------------------------
+    # State Transitions
+    # ------------------------------------------------------------------
+    def _enter_idle(self, f: Fighter) -> None:
+        f.state = FighterState.IDLE
+        f.state_tick = 0
+        f.state_duration = 0
+        f.charge_ticks = 0
+        f.charge_tier = 0
+        f.combo_step = 0
+        f.heal_ticks = 0
+        f.parry_active = False
+        f.parry_recovery = False
+        f.parry_succeeded = False
+        f.blue_armor = False
+        f.has_hit_current_swing = False
+        f.aoe_triggered = False
+
+    def _enter_hitstun(self, f: Fighter, duration: int, events: Optional[List[CombatEvent]] = None) -> None:
+        was_healing = f.state == FighterState.HEALING
+        f.state = FighterState.HITSTUN
+        f.state_tick = 0
+        f.state_duration = max(1, duration)
+        f.hitstun_ticks = max(1, duration)
+        f.disarm_ticks = 0
+        f.charge_ticks = 0
+        f.charge_tier = 0
+        f.combo_step = 0
+        f.heal_ticks = 0
+        f.parry_active = False
+        f.parry_recovery = False
+        f.parry_succeeded = False
+        f.blue_armor = False
+        f.has_hit_current_swing = False
+        f.aoe_triggered = False
+        f.clear_grapple()
+        if was_healing and events is not None:
+            self._record_event(events, EventType.HEAL_INTERRUPTED, f.fighter_id, x=f.x, y=f.y)
+
+    def _enter_disarmed(self, f: Fighter) -> None:
+        f.state = FighterState.DISARMED
+        f.state_tick = 0
+        f.state_duration = DISARM_DURATION_TICKS
+        f.disarm_ticks = DISARM_DURATION_TICKS
+        f.hitstun_ticks = 0
+        f.charge_ticks = 0
+        f.charge_tier = 0
+        f.combo_step = 0
+        f.heal_ticks = 0
+        f.parry_active = False
+        f.parry_recovery = False
+        f.blue_armor = False
+        f.has_hit_current_swing = True
+        f.clear_grapple()
+
+    def _enter_aegis_broken(self, f: Fighter, attacker: Fighter, events: List[CombatEvent]) -> None:
+        f.aegis = 0.0
+        f.state = FighterState.AEGIS_BROKEN
+        f.state_tick = 0
+        f.state_duration = AEGIS_BREAK_STUN_TICKS
+        f.aegis_broken_ticks = AEGIS_BREAK_STUN_TICKS
+        f.hitstun_ticks = 0
+        f.disarm_ticks = 0
+        f.charge_ticks = 0
+        f.charge_tier = 0
+        f.combo_step = 0
+        f.heal_ticks = 0
+        f.blue_armor = False
+        f.parry_active = False
+        f.parry_recovery = False
+        f.clear_grapple()
+        attacker.can_execute_ticks = max(attacker.can_execute_ticks, 120)
+        self.hitstop_ticks = max(self.hitstop_ticks, PARRY_HITSTOP_TICKS)
+        self._record_event(
+            events,
+            EventType.AEGIS_BROKEN,
+            attacker.fighter_id,
+            target_id=f.fighter_id,
+            x=f.x,
+            y=f.y,
+        )
+
+    def _enter_charging(self, f: Fighter, opp: Fighter, cmd: ActionCommand, events: List[CombatEvent]) -> None:
+        f.facing = self._desired_facing(f, opp, cmd)
+        f.state = FighterState.CHARGING
+        f.state_tick = 1
+        f.state_duration = CHARGE_MAX_HOLD_TICKS
+        f.charge_ticks = 1
+        f.charge_tier = 0
+        f.combo_step = 0
+        f.heal_ticks = 0
+        f.blue_armor = f.charge_ticks >= CHARGE_ARMOR_TICKS
+        f.parry_active = False
+        f.parry_recovery = False
+        f.has_hit_current_swing = False
+        self._record_event(events, EventType.CHARGE_START, f.fighter_id, x=f.x, y=f.y)
+
+    def _enter_attack(
+        self,
+        f: Fighter,
+        opp: Fighter,
+        cmd: ActionCommand,
+        new_state: FighterState,
+        spec: AttackSpec,
+        combo_step: int,
+        events: List[CombatEvent],
+    ) -> None:
+        f.facing = self._desired_facing(f, opp, cmd)
+        f.state = new_state
+        f.state_tick = 0
+        f.state_duration = spec.total
+        f.combo_step = combo_step
+        f.charge_ticks = 0
+        f.charge_tier = 0
+        f.heal_ticks = 0
+        f.parry_active = False
+        f.parry_recovery = False
+        f.has_hit_current_swing = False
+
+        if spec.stamina_cost > 0.0:
+            f.stamina = max(0.0, f.stamina - spec.stamina_cost)
+            f.stamina_regen_pause_ticks = max(f.stamina_regen_pause_ticks, 14)
+
+        # True Blue Armor on Blue attacks AND on Feisuo Souljade post-grapple strike!
+        force_blue = f.post_grapple_blue_ticks > 0
+        f.blue_armor = spec.is_blue or force_blue
+        if force_blue:
+            f.post_grapple_blue_ticks = 0
+
+        if new_state in (FighterState.WHITE_1, FighterState.WHITE_2):
+            self._record_event(
+                events, EventType.WHITE_SWING, f.fighter_id, x=f.x, y=f.y, detail=f"white_{combo_step}"
+            )
+        elif new_state == FighterState.WHITE_3:
+            self._record_event(
+                events, EventType.BLUE_RELEASE, f.fighter_id, value=0.5, x=f.x, y=f.y, detail="white_3_blue"
+            )
+        elif new_state == FighterState.BLUE_RELEASE_1:
+            self._record_event(events, EventType.BLUE_RELEASE, f.fighter_id, value=1.0, x=f.x, y=f.y)
+        elif new_state == FighterState.BLUE_RELEASE_2:
+            self._record_event(events, EventType.BLUE_RELEASE, f.fighter_id, value=2.0, x=f.x, y=f.y)
+
+    def _enter_dodge(
+        self,
+        f: Fighter,
+        opp: Fighter,
+        cmd: ActionCommand,
+        events: List[CombatEvent],
+        is_charge_cancel: bool = False,
+    ) -> None:
+        f.stamina = max(0.0, f.stamina - f.dodge_cost)
+        f.stamina_regen_pause_ticks = STAMINA_REGEN_PAUSE_TICKS
+        f.state = FighterState.DODGE
+        f.state_tick = 0
+        f.state_duration = DODGE_TOTAL_TICKS
+        f.iframe_ticks = max(f.iframe_ticks, f.dodge_iframes)
+        f.charge_ticks = 0
+        f.charge_tier = 0
+        f.combo_step = 0
+        f.heal_ticks = 0
+        f.blue_armor = False
+        f.parry_active = False
+        f.parry_recovery = False
+
+        mvx, mvy = self._compute_move_vec(f, opp, cmd)
+        if mvx * mvx + mvy * mvy < 1e-4:
+            ang = f.facing + math.pi
+            mvx, mvy = math.cos(ang), math.sin(ang)
+        f.dodge_dir_x = mvx
+        f.dodge_dir_y = mvy
+        f.facing = math.atan2(mvy, mvx)
+
+        if is_charge_cancel:
+            f.last_cancel_tick = self.tick
+            f.last_cancel_bait_awarded = False
+            self._record_event(events, EventType.CHARGE_DODGE_CANCEL, f.fighter_id, x=f.x, y=f.y)
+            if (
+                f.floor == opp.floor
+                and not opp.last_parry_bait_awarded
+                and (opp.state == FighterState.PARRY or 0 <= self.tick - opp.last_parry_start_tick <= FEINT_BAIT_WINDOW_TICKS)
+            ):
+                f.last_cancel_bait_awarded = True
+                opp.last_parry_bait_awarded = True
+                self._record_event(
+                    events, EventType.FEINT_BAIT_SUCCESS, f.fighter_id, target_id=opp.fighter_id, x=f.x, y=f.y
+                )
+        else:
+            self._record_event(events, EventType.DODGE_START, f.fighter_id, x=f.x, y=f.y)
+
+    def _enter_parry(self, f: Fighter, opp: Fighter, cmd: ActionCommand, events: List[CombatEvent]) -> None:
+        f.stamina = max(0.0, f.stamina - PARRY_STAMINA_COST)
+        f.stamina_regen_pause_ticks = max(f.stamina_regen_pause_ticks, 16)
+        f.facing = self._desired_facing(f, opp, cmd)
+        f.state = FighterState.PARRY
+        f.state_tick = 0
+        f.state_duration = PARRY_TOTAL_TICKS
+        f.parry_active = False
+        f.parry_recovery = False
+        f.parry_succeeded = False
+        f.blue_armor = False
+        f.combo_step = 0
+        f.heal_ticks = 0
+        f.last_parry_start_tick = self.tick
+        f.last_parry_bait_awarded = False
+        self._record_event(events, EventType.PARRY_START, f.fighter_id, x=f.x, y=f.y)
+
+        if (
+            f.floor == opp.floor
+            and not opp.last_cancel_bait_awarded
+            and 0 <= self.tick - opp.last_cancel_tick <= FEINT_BAIT_WINDOW_TICKS
+        ):
+            opp.last_cancel_bait_awarded = True
+            f.last_parry_bait_awarded = True
+            self._record_event(
+                events, EventType.FEINT_BAIT_SUCCESS, opp.fighter_id, target_id=f.fighter_id, x=opp.x, y=opp.y
+            )
+
+    def _enter_grapple(
+        self,
+        f: Fighter,
+        opp: Fighter,
+        cmd: ActionCommand,
+        to_pillar: bool,
+        events: List[CombatEvent],
+    ) -> None:
+        if f.grapple_charges <= 0 or f.grapple_cd > 0:
+            return
+        max_dist = GRAPPLE_MAX_RANGE
+        if cmd.grapple_target is not None:
+            tx, ty = cmd.grapple_target
+            dx, dy = tx - f.x, ty - f.y
+            d = math.hypot(dx, dy)
+            if d < 12.0:
+                return
+            angle = math.atan2(dy, dx)
+            max_dist = min(GRAPPLE_MAX_RANGE, d + 12.0)
+        elif to_pillar:
+            if cmd.aim_angle is not None:
+                angle = cmd.aim_angle
+            else:
+                p_idx, angle = select_best_escape_pillar(f.snapshot(), opp.snapshot(), get_floor_layout(f.floor).pillars)
+                if p_idx < 0:
+                    return
+        else:
+            angle = self._desired_facing(f, opp, cmd)
+
+        f.grapple_charges = max(0, f.grapple_charges - 1)
+        f.facing = angle
+        f.state = FighterState.GRAPPLE_CAST
+        f.state_tick = 0
+        f.state_duration = 40
+        f.blue_armor = False
+        f.parry_active = False
+        f.parry_recovery = False
+        f.combo_step = 0
+        f.heal_ticks = 0
+
+        f.grapple_active = True
+        f.grapple_kind = "flying"
+        f.grapple_dir_x = math.cos(angle)
+        f.grapple_dir_y = math.sin(angle)
+        f.grapple_tip_x = f.x
+        f.grapple_tip_y = f.y
+        f.grapple_origin_x = f.x
+        f.grapple_origin_y = f.y
+        f.grapple_max_dist = max_dist
+        f.grapple_pillar_idx = -1
+
+        self._record_event(
+            events, EventType.GRAPPLE_LAUNCH, f.fighter_id, x=f.x, y=f.y, detail="pillar" if to_pillar else "enemy"
+        )
+
+    def _enter_break_f(self, f: Fighter) -> None:
+        f.break_cd = BREAK_COOLDOWN_TICKS
+        f.hitstun_ticks = 0
+        f.heal_ticks = 0
+        f.state = FighterState.BREAK_F
+        f.state_tick = 0
+        f.state_duration = BREAK_STARTUP_TICKS + BREAK_ACTIVE_TICKS + BREAK_RECOVERY_TICKS
+        f.iframe_ticks = max(f.iframe_ticks, BREAK_STARTUP_TICKS + BREAK_ACTIVE_TICKS + 8)
+        f.aoe_triggered = False
+        f.charge_ticks = 0
+        f.charge_tier = 0
+        f.combo_step = 0
+        f.blue_armor = False
+        f.parry_active = False
+        f.parry_recovery = False
+        f.clear_grapple()
+
+    def _enter_ultimate_v(self, f: Fighter) -> None:
+        f.rage = 0.0
+        f.hitstun_ticks = 0
+        f.heal_ticks = 0
+        f.awakened_ticks = 720 if f.has_jade("fentian") else AWAKEN_DURATION_TICKS
+        f.state = FighterState.ULTIMATE_V
+        f.state_tick = 0
+        f.state_duration = ULT_STARTUP_TICKS + ULT_ACTIVE_TICKS + ULT_RECOVERY_TICKS
+        f.iframe_ticks = max(f.iframe_ticks, ULT_STARTUP_TICKS + ULT_ACTIVE_TICKS + 4)
+        f.aoe_triggered = False
+        f.charge_ticks = 0
+        f.charge_tier = 0
+        f.combo_step = 0
+        f.blue_armor = False
+        f.parry_active = False
+        f.parry_recovery = False
+        f.clear_grapple()
+
+    def _enter_healing(self, f: Fighter, events: List[CombatEvent]) -> None:
+        f.state = FighterState.HEALING
+        f.state_tick = 0
+        f.state_duration = f.heal_duration
+        f.heal_ticks = 0
+        f.charge_ticks = 0
+        f.charge_tier = 0
+        f.combo_step = 0
+        f.blue_armor = False
+        f.parry_active = False
+        f.parry_recovery = False
+        self._record_event(events, EventType.HEAL_START, f.fighter_id, x=f.x, y=f.y)
+
+    def _enter_execution(self, f: Fighter, opp: Fighter, events: List[CombatEvent]) -> None:
+        dx = opp.x - f.x
+        dy = opp.y - f.y
+        if dx * dx + dy * dy > 1e-6:
+            f.facing = math.atan2(dy, dx)
+        f.can_execute_ticks = 0
+        f.state = FighterState.EXECUTION
+        f.state_tick = 0
+        f.state_duration = EXECUTION_SPEC.total
+        f.has_hit_current_swing = False
+        f.blue_armor = False
+        f.parry_active = False
+        f.parry_recovery = False
+        f.combo_step = 0
+        f.heal_ticks = 0
+        f.iframe_ticks = max(f.iframe_ticks, EXECUTION_SPEC.startup + EXECUTION_SPEC.active)
+        self._record_event(events, EventType.WHITE_SWING, f.fighter_id, x=f.x, y=f.y, detail="execution")
+
+    def _can_trigger_execution(self, f: Fighter, opp: Fighter) -> bool:
+        return (
+            f.floor == opp.floor
+            and f.can_execute_ticks > 0
+            and opp.state in (FighterState.DISARMED, FighterState.AEGIS_BROKEN)
+            and math.hypot(opp.x - f.x, opp.y - f.y) <= EXECUTION_TRIGGER_RANGE
+        )
+
+    def _advance_state_and_apply_command(
+        self, f: Fighter, opp: Fighter, cmd: ActionCommand, events: List[CombatEvent]
+    ) -> None:
+        st = f.state
+        if st == FighterState.KO:
+            return
+
+        if st == FighterState.DISARMED:
+            f.state_tick += 1
+            f.disarm_ticks = max(0, f.disarm_ticks - 1)
+            if f.disarm_ticks <= 0 or f.state_tick >= f.state_duration:
+                f.disarm_ticks = 0
+                self._enter_idle(f)
+            return
+
+        if st == FighterState.AEGIS_BROKEN:
+            f.state_tick += 1
+            f.aegis_broken_ticks = max(0, f.aegis_broken_ticks - 1)
+            if f.aegis_broken_ticks <= 0 or f.state_tick >= f.state_duration:
+                f.aegis_broken_ticks = 0
+                f.aegis = f.max_aegis
+                self._enter_idle(f)
+            return
+
+        if st == FighterState.HITSTUN:
+            if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4:
+                self._enter_ultimate_v(f)
+                return
+            if cmd.combat == CombatAction.BREAK_F and f.break_cd <= 0:
+                self._enter_break_f(f)
+                return
+            f.state_tick += 1
+            f.hitstun_ticks = max(0, f.hitstun_ticks - 1)
+            if f.hitstun_ticks <= 0 or f.state_tick >= f.state_duration:
+                f.hitstun_ticks = 0
+                self._enter_idle(f)
+            return
+
+        if st == FighterState.HEALING:
+            c = cmd.combat
+            if c == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4:
+                self._enter_ultimate_v(f)
+                return
+            if c == CombatAction.DODGE and f.stamina >= f.dodge_cost - 1e-4:
+                self._enter_dodge(f, opp, cmd, events, is_charge_cancel=False)
+                return
+            if c == CombatAction.PARRY and f.stamina >= PARRY_STAMINA_COST - 1e-4:
+                self._enter_parry(f, opp, cmd, events)
+                return
+            if c == CombatAction.WHITE_ATTACK:
+                self._enter_attack(f, opp, cmd, FighterState.WHITE_1, WHITE_1, 1, events)
+                return
+            if c == CombatAction.HOLD_CHARGE:
+                self._enter_charging(f, opp, cmd, events)
+                return
+            f.heal_ticks += 1
+            f.state_tick = f.heal_ticks
+            if f.heal_ticks >= f.heal_duration:
+                f.heal_charges = max(0, f.heal_charges - 1)
+                healed = f.heal(HEAL_AMOUNT)
+                self._record_event(events, EventType.HEAL_COMPLETE, f.fighter_id, value=healed, x=f.x, y=f.y)
+                self._enter_idle(f)
+            return
+
+        if st in (
+            FighterState.EXECUTION,
+            FighterState.BREAK_F,
+            FighterState.ULTIMATE_V,
+            FighterState.DODGE,
+            FighterState.WHITE_3,
+            FighterState.BLUE_RELEASE_1,
+            FighterState.BLUE_RELEASE_2,
+        ):
+            f.state_tick += 1
+            spec = f.current_attack_spec()
+            if spec is not None and spec.is_blue:
+                f.blue_armor = f.state_tick < spec.startup + spec.active
+            if f.state_tick >= f.state_duration:
+                self._enter_idle(f)
+            return
+
+        if st == FighterState.PARRY:
+            f.state_tick += 1
+            if f.state_tick < PARRY_STARTUP_TICKS:
+                f.parry_active = False
+                f.parry_recovery = False
+            elif f.state_tick < PARRY_STARTUP_TICKS + PARRY_ACTIVE_TICKS:
+                f.parry_active = True
+                f.parry_recovery = False
+            elif f.state_tick < PARRY_TOTAL_TICKS:
+                f.parry_active = False
+                f.parry_recovery = True
+            else:
+                if not f.parry_succeeded:
+                    self._record_event(events, EventType.PARRY_WHIFF, f.fighter_id, x=f.x, y=f.y)
+                self._enter_idle(f)
+            return
+
+        if st in (FighterState.GRAPPLE_CAST, FighterState.GRAPPLE_PULL_ENEMY, FighterState.GRAPPLE_PULL_PILLAR):
+            f.state_tick += 1
+            return
+
+        if st in (FighterState.WHITE_1, FighterState.WHITE_2):
+            f.state_tick += 1
+            spec = WHITE_1 if st == FighterState.WHITE_1 else WHITE_2
+            if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4:
+                self._enter_ultimate_v(f)
+                return
+            if spec.cancel_start <= f.state_tick <= spec.cancel_end:
+                if cmd.combat == CombatAction.WHITE_ATTACK:
+                    if st == FighterState.WHITE_1:
+                        self._enter_attack(f, opp, cmd, FighterState.WHITE_2, WHITE_2, 2, events)
+                    else:
+                        # Authentic Naraka 3rd hit = Blue Focus!
+                        self._enter_attack(f, opp, cmd, FighterState.WHITE_3, WHITE_3, 3, events)
+                    return
+                if cmd.combat == CombatAction.HOLD_CHARGE:
+                    self._enter_charging(f, opp, cmd, events)
+                    return
+                if cmd.combat == CombatAction.DODGE and f.stamina >= f.dodge_cost - 1e-4:
+                    self._enter_dodge(f, opp, cmd, events, is_charge_cancel=False)
+                    return
+            if f.state_tick >= f.state_duration:
+                self._enter_idle(f)
+            return
+
+        if st == FighterState.CHARGING:
+            if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4:
+                self._enter_ultimate_v(f)
+                return
+            if cmd.combat == CombatAction.DODGE and f.stamina >= f.dodge_cost - 1e-4:
+                self._enter_dodge(f, opp, cmd, events, is_charge_cancel=True)
+                return
+            if cmd.combat == CombatAction.RELEASE_BLUE:
+                if f.charge_ticks < CHARGE_TIER1_TICKS:
+                    self._enter_attack(f, opp, cmd, FighterState.WHITE_1, WHITE_1, 1, events)
+                elif f.charge_ticks < CHARGE_TIER2_TICKS:
+                    self._enter_attack(f, opp, cmd, FighterState.BLUE_RELEASE_1, BLUE_1, 0, events)
+                else:
+                    self._enter_attack(f, opp, cmd, FighterState.BLUE_RELEASE_2, BLUE_2, 0, events)
+                return
+
+            f.charge_ticks += 1
+            f.state_tick = f.charge_ticks
+            f.facing = self._desired_facing(f, opp, cmd)
+            # True Blue Armor activates almost immediately (5 ticks = 83ms)!
+            f.blue_armor = f.charge_ticks >= CHARGE_ARMOR_TICKS
+            if f.charge_ticks == CHARGE_TIER1_TICKS:
+                f.charge_tier = 1
+                self._record_event(events, EventType.CHARGE_TIER1, f.fighter_id, value=1.0, x=f.x, y=f.y)
+            elif f.charge_ticks == CHARGE_TIER2_TICKS:
+                f.charge_tier = 2
+                self._record_event(events, EventType.CHARGE_TIER2, f.fighter_id, value=2.0, x=f.x, y=f.y)
+            elif f.charge_ticks >= CHARGE_MAX_HOLD_TICKS:
+                self._enter_attack(f, opp, cmd, FighterState.BLUE_RELEASE_2, BLUE_2, 0, events)
+            return
+
+        # Neutral (IDLE / MOVE)
+        c = cmd.combat
+        if c == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4:
+            self._enter_ultimate_v(f)
+            return
+        if c == CombatAction.BREAK_F and f.break_cd <= 0:
+            self._enter_break_f(f)
+            return
+        if c in (CombatAction.WHITE_ATTACK, CombatAction.RELEASE_BLUE) and self._can_trigger_execution(f, opp):
+            self._enter_execution(f, opp, events)
+            return
+        if c == CombatAction.DODGE and f.stamina >= f.dodge_cost - 1e-4:
+            self._enter_dodge(f, opp, cmd, events, is_charge_cancel=False)
+            return
+        if c == CombatAction.PARRY and f.stamina >= PARRY_STAMINA_COST - 1e-4:
+            self._enter_parry(f, opp, cmd, events)
+            return
+        if c == CombatAction.GRAPPLE_PILLAR and f.grapple_cd <= 0 and f.grapple_charges > 0:
+            self._enter_grapple(f, opp, cmd, to_pillar=True, events=events)
+            return
+        if c == CombatAction.GRAPPLE_ENEMY and f.grapple_cd <= 0 and f.grapple_charges > 0:
+            self._enter_grapple(f, opp, cmd, to_pillar=False, events=events)
+            return
+        if c == CombatAction.HEAL_C and f.heal_charges > 0 and f.hp < f.max_hp - 15.0:
+            self._enter_healing(f, events)
+            return
+        if c == CombatAction.HOLD_CHARGE:
+            self._enter_charging(f, opp, cmd, events)
+            return
+        if c == CombatAction.WHITE_ATTACK:
+            self._enter_attack(f, opp, cmd, FighterState.WHITE_1, WHITE_1, 1, events)
+            return
+
+        mvx, mvy = self._compute_move_vec(f, opp, cmd)
+        if mvx * mvx + mvy * mvy > 1e-4:
+            f.state = FighterState.MOVE
+            f.state_tick += 1
+        else:
+            f.state = FighterState.IDLE
+            f.state_tick = 0
+        f.facing = self._desired_facing(f, opp, cmd)
+
+    # ------------------------------------------------------------------
+    # Motion & Grapple Physics
+    # ------------------------------------------------------------------
+    def _integrate_motion(
+        self, f: Fighter, opp: Fighter, cmd: ActionCommand, events: List[CombatEvent]
+    ) -> None:
+        st = f.state
+        if st in (FighterState.KO, FighterState.HITSTUN, FighterState.DISARMED, FighterState.AEGIS_BROKEN):
+            return
+
+        if st in (FighterState.IDLE, FighterState.MOVE):
+            mvx, mvy = self._compute_move_vec(f, opp, cmd)
+            spd = MOVE_SPEED * f.speed_mult
+            f.vx, f.vy = mvx * spd, mvy * spd
+            f.x += f.vx * DT
+            f.y += f.vy * DT
+            return
+
+        if st == FighterState.HEALING:
+            mvx, mvy = self._compute_move_vec(f, opp, cmd)
+            spd = HEAL_MOVE_SPEED * f.speed_mult
+            f.vx, f.vy = mvx * spd, mvy * spd
+            f.x += f.vx * DT
+            f.y += f.vy * DT
+            return
+
+        if st == FighterState.CHARGING:
+            mvx, mvy = self._compute_move_vec(f, opp, cmd)
+            spd = CHARGE_MOVE_SPEED * f.speed_mult
+            f.vx, f.vy = mvx * spd, mvy * spd
+            f.x += f.vx * DT
+            f.y += f.vy * DT
+            return
+
+        if st == FighterState.DODGE:
+            spd = DODGE_SPEED * f.speed_mult
+            f.vx, f.vy = f.dodge_dir_x * spd, f.dodge_dir_y * spd
+            f.x += f.vx * DT
+            f.y += f.vy * DT
+            return
+
+        spec = f.current_attack_spec()
+        if spec is not None and f.state_tick < spec.startup + spec.active:
+            frac = 0.65 if f.state_tick < spec.startup else 1.0
+            spd = spec.lunge_speed * f.speed_mult * frac
+            f.vx = math.cos(f.facing) * spd
+            f.vy = math.sin(f.facing) * spd
+            f.x += f.vx * DT
+            f.y += f.vy * DT
+            return
+
+        if st == FighterState.GRAPPLE_CAST:
+            self._step_grapple_cast(f, opp, events)
+        elif st == FighterState.GRAPPLE_PULL_PILLAR:
+            self._step_grapple_pull_pillar(f)
+        elif st == FighterState.GRAPPLE_PULL_ENEMY:
+            self._step_grapple_pull_enemy(f, opp, events)
+
+    def _step_grapple_cast(self, f: Fighter, opp: Fighter, events: List[CombatEvent]) -> None:
+        if f.grapple_kind == "retract":
+            f.grapple_retract_ticks -= 1
+            frac = max(0.0, f.grapple_retract_ticks / max(1, GRAPPLE_RETRACT_TICKS))
+            f.grapple_tip_x = f.x + (f.grapple_tip_x - f.x) * frac
+            f.grapple_tip_y = f.y + (f.grapple_tip_y - f.y) * frac
+            if f.grapple_retract_ticks <= 0:
+                f.clear_grapple()
+                self._enter_idle(f)
+            return
+
+        prev_x, prev_y = f.grapple_tip_x, f.grapple_tip_y
+        step = GRAPPLE_PROJECTILE_SPEED * DT
+        new_x = prev_x + f.grapple_dir_x * step
+        new_y = prev_y + f.grapple_dir_y * step
+        layout = get_floor_layout(f.floor)
+
+        # 1. Check collision with stone pillars FIRST
+        best_p = -1
+        best_d = 1e9
+        for idx, (px, py, pr) in enumerate(layout.pillars):
+            if segment_circle_intersects(prev_x, prev_y, new_x, new_y, px, py, pr + 6.0):
+                d = math.hypot(px - f.x, py - f.y)
+                if d < best_d:
+                    best_d = d
+                    best_p = idx
+        if best_p >= 0:
+            px, py, pr = layout.pillars[best_p]
+            ang = math.atan2(f.y - py, f.x - px)
+            safe_r = pr + FIGHTER_RADIUS + 8.0
+            f.grapple_kind = "pillar"
+            f.grapple_pillar_idx = best_p
+            f.grapple_tip_x = px + math.cos(ang) * pr
+            f.grapple_tip_y = py + math.sin(ang) * pr
+            f.grapple_target_x = px + math.cos(ang) * safe_r
+            f.grapple_target_y = py + math.sin(ang) * safe_r
+            f.grapple_cd = GRAPPLE_COOLDOWN_TICKS
+            f.state = FighterState.GRAPPLE_PULL_PILLAR
+            f.state_tick = 0
+            f.state_duration = 40
+            if f.has_jade("feisuo"):
+                f.post_grapple_blue_ticks = 180
+            self._record_event(events, EventType.GRAPPLE_HIT_PILLAR, f.fighter_id, value=float(best_p), x=px, y=py)
+            return
+
+        # 2. Check collision with architectural screen walls (also valid grapple anchor!)
+        for w in layout.walls:
+            if segment_intersects_rect(prev_x, prev_y, new_x, new_y, w, pad=4.0):
+                tx, ty = push_circle_out_of_rect(prev_x, prev_y, FIGHTER_RADIUS + 6.0, w)
+                f.grapple_kind = "pillar"
+                f.grapple_tip_x = max(w.x, min(new_x, w.x + w.w))
+                f.grapple_tip_y = max(w.y, min(new_y, w.y + w.h))
+                f.grapple_target_x = tx
+                f.grapple_target_y = ty
+                f.grapple_cd = GRAPPLE_COOLDOWN_TICKS
+                f.state = FighterState.GRAPPLE_PULL_PILLAR
+                f.state_tick = 0
+                f.state_duration = 40
+                if f.has_jade("feisuo"):
+                    f.post_grapple_blue_ticks = 180
+                self._record_event(events, EventType.GRAPPLE_HIT_PILLAR, f.fighter_id, x=f.grapple_tip_x, y=f.grapple_tip_y)
+                return
+
+        # 3. Check collision with opponent ON THE SAME FLOOR
+        if f.floor == opp.floor and opp.state != FighterState.KO and opp.iframe_ticks <= 0:
+            if segment_circle_intersects(prev_x, prev_y, new_x, new_y, opp.x, opp.y, FIGHTER_RADIUS + 10.0):
+                f.grapple_kind = "enemy"
+                f.grapple_tip_x = opp.x
+                f.grapple_tip_y = opp.y
+                f.grapple_cd = GRAPPLE_COOLDOWN_TICKS
+                f.state = FighterState.GRAPPLE_PULL_ENEMY
+                f.state_tick = 0
+                f.state_duration = 42
+                if f.has_jade("feisuo"):
+                    f.post_grapple_blue_ticks = 180
+
+                # TRUE NARAKA RULE: Grapple NEVER interrupts Blue Super-Armor!
+                if (
+                    not opp.blue_armor
+                    and opp.state
+                    not in (
+                        FighterState.EXECUTION,
+                        FighterState.ULTIMATE_V,
+                        FighterState.BREAK_F,
+                        FighterState.DISARMED,
+                        FighterState.AEGIS_BROKEN,
+                    )
+                ):
+                    self._enter_hitstun(opp, GRAPPLE_TARGET_STUN_TICKS, events)
+                self._record_event(
+                    events, EventType.GRAPPLE_HIT_ENEMY, f.fighter_id, target_id=opp.fighter_id, x=opp.x, y=opp.y
+                )
+                return
+
+        # 4. Advance or stop at exact clicked/max range (hook ground anchor or retract)
+        f.grapple_tip_x = new_x
+        f.grapple_tip_y = new_y
+        travel = math.hypot(new_x - f.grapple_origin_x, new_y - f.grapple_origin_y)
+        cx, cy = clamp_to_floor(new_x, new_y, FIGHTER_RADIUS, f.floor)
+        hit_boundary = math.hypot(cx - new_x, cy - new_y) > 4.0
+        if hit_boundary:
+            # Hooking the arena/room wall pulls cleanly to that perimeter point!
+            f.grapple_kind = "pillar"
+            f.grapple_tip_x = cx
+            f.grapple_tip_y = cy
+            f.grapple_target_x = cx
+            f.grapple_target_y = cy
+            f.grapple_cd = GRAPPLE_COOLDOWN_TICKS
+            f.state = FighterState.GRAPPLE_PULL_PILLAR
+            f.state_tick = 0
+            f.state_duration = 40
+            self._record_event(events, EventType.GRAPPLE_HIT_PILLAR, f.fighter_id, x=cx, y=cy)
+            return
+
+        if travel >= f.grapple_max_dist or f.state_tick >= f.state_duration:
+            f.grapple_kind = "retract"
+            f.grapple_retract_ticks = GRAPPLE_RETRACT_TICKS
+            f.grapple_cd = GRAPPLE_MISS_COOLDOWN_TICKS
+            self._record_event(events, EventType.GRAPPLE_MISS, f.fighter_id, x=new_x, y=new_y)
+
+    def _step_grapple_pull_pillar(self, f: Fighter) -> None:
+        dx = f.grapple_target_x - f.x
+        dy = f.grapple_target_y - f.y
+        dist = math.hypot(dx, dy)
+        step = GRAPPLE_PULL_SPEED * DT
+        if dist <= max(14.0, step) or f.state_tick >= f.state_duration:
+            f.x, f.y = f.grapple_target_x, f.grapple_target_y
+            f.clear_grapple()
+            self._enter_idle(f)
+            return
+        f.vx = (dx / dist) * GRAPPLE_PULL_SPEED
+        f.vy = (dy / dist) * GRAPPLE_PULL_SPEED
+        f.x += f.vx * DT
+        f.y += f.vy * DT
+
+    def _step_grapple_pull_enemy(self, f: Fighter, opp: Fighter, events: List[CombatEvent]) -> None:
+        if f.floor != opp.floor:
+            f.clear_grapple()
+            self._enter_idle(f)
+            return
+        f.grapple_tip_x = opp.x
+        f.grapple_tip_y = opp.y
+        dx = opp.x - f.x
+        dy = opp.y - f.y
+        dist = math.hypot(dx, dy)
+        if dist > 1e-4:
+            f.facing = math.atan2(dy, dx)
+        if dist <= FIGHTER_RADIUS * 2.0 + 30.0:
+            if opp.iframe_ticks <= 0 and opp.state != FighterState.KO:
+                if opp.blue_armor:
+                    # Grapple strike into Blue Armor deals chip damage only, NO stagger!
+                    chip = GRAPPLE_STRIKE_DAMAGE * f.dmg_mult * BLUE_ARMOR_CHIP_RATIO
+                    dealt = opp.apply_damage(chip)
+                    self._record_event(
+                        events, EventType.BLUE_ARMOR_ABSORB, opp.fighter_id, target_id=f.fighter_id, value=dealt, x=opp.x, y=opp.y
+                    )
+                else:
+                    dmg = GRAPPLE_STRIKE_DAMAGE * f.dmg_mult * (AEGIS_BROKEN_DMG_MULT if opp.aegis_broken_ticks > 0 else 1.0)
+                    dealt = opp.apply_damage(dmg)
+                    f.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
+                    opp.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
+                    if opp.state not in (
+                        FighterState.EXECUTION,
+                        FighterState.ULTIMATE_V,
+                        FighterState.BREAK_F,
+                        FighterState.AEGIS_BROKEN,
+                    ):
+                        self._enter_hitstun(opp, GRAPPLE_STRIKE_HITSTUN, events)
+                    self._apply_knockback(opp, f.x, f.y, 44.0)
+                    self._record_event(
+                        events, EventType.WHITE_HIT, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=opp.x, y=opp.y, detail="grapple_strike"
+                    )
+            f.clear_grapple()
+            self._enter_idle(f)
+            return
+        if f.state_tick >= f.state_duration:
+            f.clear_grapple()
+            self._enter_idle(f)
+            return
+        f.vx = (dx / dist) * GRAPPLE_PULL_SPEED
+        f.vy = (dy / dist) * GRAPPLE_PULL_SPEED
+        f.x += f.vx * DT
+        f.y += f.vy * DT
+
+    # ------------------------------------------------------------------
+    # Collisions & Multi-Floor Environment
+    # ------------------------------------------------------------------
+    def _apply_knockback(self, target: Fighter, src_x: float, src_y: float, distance: float) -> None:
+        dx = target.x - src_x
+        dy = target.y - src_y
+        d = math.hypot(dx, dy)
+        ux, uy = (1.0, 0.0) if d < 1e-4 else (dx / d, dy / d)
+        target.x += ux * distance
+        target.y += uy * distance
+
+    def _resolve_collisions(self) -> None:
+        f0, f1 = self.fighters
+        for _ in range(2):
+            if f0.floor == f1.floor:
+                dx = f1.x - f0.x
+                dy = f1.y - f0.y
+                dist = math.hypot(dx, dy)
+                min_sep = FIGHTER_RADIUS * 2.0
+                if dist < min_sep:
+                    ux, uy = (1.0, 0.0) if dist < 1e-4 else (dx / dist, dy / dist)
+                    overlap = (min_sep - dist) * 0.5
+                    f0.x -= ux * overlap
+                    f0.y -= uy * overlap
+                    f1.x += ux * overlap
+                    f1.y += uy * overlap
+
+            for f in (f0, f1):
+                layout = get_floor_layout(f.floor)
+                for px, py, pr in layout.pillars:
+                    pdx, pdy = f.x - px, f.y - py
+                    pdist = math.hypot(pdx, pdy)
+                    min_p = pr + FIGHTER_RADIUS
+                    if pdist < min_p:
+                        ux, uy = (1.0, 0.0) if pdist < 1e-4 else (pdx / pdist, pdy / pdist)
+                        f.x = px + ux * min_p
+                        f.y = py + uy * min_p
+                for w in layout.walls:
+                    f.x, f.y = push_circle_out_of_rect(f.x, f.y, FIGHTER_RADIUS, w)
+                f.x, f.y = clamp_to_floor(f.x, f.y, FIGHTER_RADIUS, f.floor)
+
+    def _resolve_environment(self, events: List[CombatEvent]) -> None:
+        for i in (0, 1):
+            f = self.fighters[i]
+            opp = self.fighters[1 - i]
+            if f.state == FighterState.KO:
+                continue
+
+            # 1. Floor portals (door / spiral stairs / cloud ladder / window drop)
+            if (
+                self.multi_floor_enabled
+                and f.floor_cd <= 0
+                and f.state in (FighterState.IDLE, FighterState.MOVE, FighterState.DODGE)
+            ):
+                layout = get_floor_layout(f.floor)
+                for p in layout.portals:
+                    if math.hypot(f.x - p.x, f.y - p.y) <= p.radius:
+                        old_floor = f.floor
+                        f.floor = p.target_floor
+                        f.x, f.y = p.dest_x, p.dest_y
+                        f.floor_cd = FLOOR_TRANSITION_COOLDOWN_TICKS
+                        f.clear_grapple()
+                        self._record_event(
+                            events,
+                            EventType.FLOOR_CHANGE,
+                            f.fighter_id,
+                            value=float(f.floor),
+                            x=f.x,
+                            y=f.y,
+                            detail=f"{old_floor}->{f.floor}",
+                            floor=f.floor,
+                        )
+                        break
+
+            # 2. Stealth bamboo grove
+            in_b = is_in_bamboo(f.x, f.y, f.floor)
+            near_opp = f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= BAMBOO_REVEAL_DIST
+            noisy = f.state not in (FighterState.IDLE, FighterState.MOVE, FighterState.HEALING)
+            f.in_stealth = bool(in_b and not near_opp and not noisy)
+
+            # 3. Soul Bloom (返魂花) pickup
+            for b in self._blooms:
+                if b.active and b.floor == f.floor and math.hypot(f.x - b.x, f.y - b.y) <= SOUL_BLOOM_RADIUS + FIGHTER_RADIUS:
+                    if f.hp < f.max_hp - 5.0 or f.heal_charges < HEAL_MAX_CHARGES:
+                        healed = f.heal(SOUL_BLOOM_HEAL)
+                        f.heal_charges = min(HEAL_MAX_CHARGES + (1 if f.has_jade("qingnang") else 0), f.heal_charges + 1)
+                        b.active = False
+                        b.respawn_ticks = SOUL_BLOOM_RESPAWN_TICKS
+                        self._record_event(
+                            events, EventType.SOUL_BLOOM_PICKUP, f.fighter_id, value=healed, x=b.x, y=b.y, floor=f.floor
+                        )
+
+    # ------------------------------------------------------------------
+    # AoE & Melee Combat Resolution
+    # ------------------------------------------------------------------
+    def _resolve_aoe_skills(self, f: Fighter, opp: Fighter, events: List[CombatEvent]) -> None:
+        if f.state == FighterState.BREAK_F and not f.aoe_triggered:
+            if f.state_tick >= BREAK_STARTUP_TICKS:
+                f.aoe_triggered = True
+                if f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= BREAK_RADIUS and opp.state != FighterState.KO and opp.iframe_ticks <= 0:
+                    dealt = opp.apply_damage(BREAK_DAMAGE * f.dmg_mult)
+                    f.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
+                    opp.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
+                    opp.blue_armor = False
+                    if opp.state not in (FighterState.EXECUTION, FighterState.ULTIMATE_V, FighterState.AEGIS_BROKEN):
+                        self._enter_hitstun(opp, BREAK_HITSTUN_TICKS, events)
+                    self._apply_knockback(opp, f.x, f.y, BREAK_KNOCKBACK_PX)
+                    self._resolve_collisions()
+                    self.hitstop_ticks = max(self.hitstop_ticks, 4)
+                    self._record_event(events, EventType.BREAK_F_TRIGGER, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=f.x, y=f.y)
+                else:
+                    self._record_event(events, EventType.BREAK_F_TRIGGER, f.fighter_id, target_id=-1, x=f.x, y=f.y)
+            return
+
+        if f.state == FighterState.ULTIMATE_V and not f.aoe_triggered:
+            if f.state_tick >= ULT_STARTUP_TICKS:
+                f.aoe_triggered = True
+                if f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= ULT_RADIUS and opp.state != FighterState.KO:
+                    dealt = opp.apply_damage(ULT_DAMAGE)
+                    opp.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
+                    opp.blue_armor = False
+                    if opp.max_aegis > 0 and opp.aegis > 0:
+                        opp.aegis = max(0.0, opp.aegis - 95.0)
+                        if opp.aegis <= 0.0:
+                            self._enter_aegis_broken(opp, f, events)
+                    if opp.state not in (FighterState.EXECUTION, FighterState.AEGIS_BROKEN):
+                        self._enter_hitstun(opp, ULT_HITSTUN_TICKS, events)
+                    self._apply_knockback(opp, f.x, f.y, ULT_KNOCKBACK_PX)
+                    self._resolve_collisions()
+                    self.hitstop_ticks = max(self.hitstop_ticks, HEAVY_HITSTOP_TICKS)
+                    self._record_event(events, EventType.ULTIMATE_V_TRIGGER, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=f.x, y=f.y)
+                else:
+                    self._record_event(events, EventType.ULTIMATE_V_TRIGGER, f.fighter_id, target_id=-1, x=f.x, y=f.y)
+
+    def _in_arc(self, att: Fighter, tgt: Fighter, range_px: float, arc_deg: float) -> bool:
+        if att.floor != tgt.floor:
+            return False
+        dx, dy = tgt.x - att.x, tgt.y - att.y
+        dist = math.hypot(dx, dy)
+        if dist > range_px + FIGHTER_RADIUS:
+            return False
+        if dist < 1e-4:
+            return True
+        return abs(_angle_diff(math.atan2(dy, dx), att.facing)) <= math.radians(arc_deg) * 0.5
+
+    def _can_parry_angle(self, dfn: Fighter, att: Fighter) -> bool:
+        dx, dy = att.x - dfn.x, att.y - dfn.y
+        if dx * dx + dy * dy < 1e-4:
+            return True
+        return abs(_angle_diff(math.atan2(dy, dx), dfn.facing)) <= math.radians(PARRY_ARC_DEG) * 0.5
+
+    def _resolve_melee_combat(self, events: List[CombatEvent]) -> None:
+        f0, f1 = self.fighters
+        if f0.state == FighterState.KO or f1.state == FighterState.KO or f0.floor != f1.floor:
+            return
+
+        spec0 = f0.current_attack_spec() if f0.is_active_attack_frame() and not f0.has_hit_current_swing else None
+        spec1 = f1.current_attack_spec() if f1.is_active_attack_frame() and not f1.has_hit_current_swing else None
+
+        hit0 = spec0 is not None and self._in_arc(f0, f1, spec0.range_px, spec0.arc_deg)
+        hit1 = spec1 is not None and self._in_arc(f1, f0, spec1.range_px, spec1.arc_deg)
+
+        if hit0 and hit1:
+            if f0.is_attacking_white() and f1.is_attacking_white():
+                self._trigger_clash(f0, f1, "white_clash", 48.0, events)
+                return
+            if f0.is_attacking_blue() and f1.is_attacking_blue():
+                self._trigger_clash(f0, f1, "blue_clash", 85.0, events)
+                return
+
+        # Blue priority: resolve Blue attacks before White if both overlap!
+        order = ((f0, f1, spec0, hit0), (f1, f0, spec1, hit1))
+        if hit1 and spec1 is not None and spec1.is_blue and not (spec0 is not None and spec0.is_blue):
+            order = ((f1, f0, spec1, hit1), (f0, f1, spec0, hit0))
+
+        for att, dfn, spec, did_hit in order:
+            if did_hit and spec is not None and att.state not in (FighterState.HITSTUN, FighterState.DISARMED, FighterState.AEGIS_BROKEN):
+                self._apply_melee_hit(att, dfn, spec, events)
+
+    def _trigger_clash(self, f0: Fighter, f1: Fighter, detail: str, bounce_px: float, events: List[CombatEvent]) -> None:
+        f0.has_hit_current_swing = True
+        f1.has_hit_current_swing = True
+        f0.add_rage(RAGE_ON_CLASH)
+        f1.add_rage(RAGE_ON_CLASH)
+        self.hitstop_ticks = max(self.hitstop_ticks, CLASH_HITSTOP_TICKS)
+        mid_x, mid_y = (f0.x + f1.x) * 0.5, (f0.y + f1.y) * 0.5
+        self._apply_knockback(f0, mid_x, mid_y, bounce_px * 0.5)
+        self._apply_knockback(f1, mid_x, mid_y, bounce_px * 0.5)
+        self._resolve_collisions()
+        self._record_event(events, EventType.CLASH, f0.fighter_id, target_id=f1.fighter_id, x=mid_x, y=mid_y, detail=detail)
+
+    def _apply_melee_hit(self, att: Fighter, dfn: Fighter, spec: AttackSpec, events: List[CombatEvent]) -> None:
+        if att.has_hit_current_swing or dfn.state == FighterState.KO or dfn.iframe_ticks > 0:
+            return
+
+        # 1. Blue attack (BLUE_1 / BLUE_2 / WHITE_3) vs Active Parry -> PARRY_SUCCESS!
+        if spec.is_blue and dfn.state == FighterState.PARRY and dfn.parry_active and self._can_parry_angle(dfn, att):
+            att.has_hit_current_swing = True
+            self._enter_disarmed(att)
+            att.add_rage(RAGE_ON_BEING_PARRIED)
+
+            dfn.parry_succeeded = True
+            self._enter_idle(dfn)
+            dfn.add_rage(RAGE_ON_PARRY_SUCCESS)
+            dfn.can_execute_ticks = EXECUTION_WINDOW_TICKS
+            if dfn.has_jade("jinshi"):
+                dfn.heal(180.0)
+
+            self.hitstop_ticks = max(self.hitstop_ticks, PARRY_HITSTOP_TICKS)
+            mid_x, mid_y = (att.x + dfn.x) * 0.5, (att.y + dfn.y) * 0.5
+            self._record_event(events, EventType.PARRY_SUCCESS, dfn.fighter_id, target_id=att.fighter_id, x=mid_x, y=mid_y)
+
+            # Showdown Aegis huge shatter on Parry!
+            if att.max_aegis > 0 and att.aegis > 0:
+                att.aegis = max(0.0, att.aegis - PARRY_AEGIS_SHATTER)
+                if att.aegis <= 0.0:
+                    self._enter_aegis_broken(att, dfn, events)
+            return
+
+        # 2. White attack vs True Blue Super-Armor -> chip damage only, NEVER interrupts!
+        if not spec.is_blue and att.state != FighterState.EXECUTION and dfn.blue_armor:
+            att.has_hit_current_swing = True
+            chip = spec.damage * att.dmg_mult * BLUE_ARMOR_CHIP_RATIO
+            dealt = dfn.apply_damage(chip)
+            att.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
+            dfn.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
+            self._record_event(
+                events, EventType.BLUE_ARMOR_ABSORB, dfn.fighter_id, target_id=att.fighter_id, value=dealt, x=dfn.x, y=dfn.y
+            )
+            return
+
+        # 3. Clean Hit
+        was_parry = dfn.state == FighterState.PARRY
+        was_healing = dfn.state == FighterState.HEALING
+        att.has_hit_current_swing = True
+        aegis_mult = AEGIS_BROKEN_DMG_MULT if dfn.aegis_broken_ticks > 0 else 1.0
+        raw_dmg = spec.damage * att.dmg_mult * aegis_mult
+        dealt = dfn.apply_damage(raw_dmg)
+        att.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
+        dfn.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
+
+        # Shave Showdown Aegis shield
+        if dfn.max_aegis > 0 and dfn.aegis > 0 and att.state != FighterState.EXECUTION:
+            dfn.aegis = max(0.0, dfn.aegis - spec.aegis_damage)
+            if dfn.aegis <= 0.0:
+                self._enter_aegis_broken(dfn, att, events)
+
+        if dfn.state not in (
+            FighterState.EXECUTION,
+            FighterState.ULTIMATE_V,
+            FighterState.BREAK_F,
+            FighterState.AEGIS_BROKEN,
+        ):
+            self._enter_hitstun(dfn, spec.hitstun, events)
+            if att.state in (
+                FighterState.WHITE_3,
+                FighterState.BLUE_RELEASE_1,
+                FighterState.BLUE_RELEASE_2,
+                FighterState.EXECUTION,
+            ):
+                dfn.iframe_ticks = max(dfn.iframe_ticks, spec.hitstun + 8)
+
+        self._apply_knockback(dfn, att.x, att.y, spec.knockback_px)
+        self._resolve_collisions()
+
+        detail_tag = "vs_heal" if was_healing else ("vs_parry" if was_parry else "")
+        if att.state == FighterState.EXECUTION:
+            self.hitstop_ticks = max(self.hitstop_ticks, HEAVY_HITSTOP_TICKS)
+            self._record_event(events, EventType.EXECUTION_HIT, att.fighter_id, target_id=dfn.fighter_id, value=dealt, x=dfn.x, y=dfn.y)
+        elif spec.is_blue:
+            self.hitstop_ticks = max(self.hitstop_ticks, HEAVY_HITSTOP_TICKS)
+            self._record_event(events, EventType.BLUE_HIT, att.fighter_id, target_id=dfn.fighter_id, value=dealt, x=dfn.x, y=dfn.y, detail=detail_tag)
+        else:
+            self._record_event(events, EventType.WHITE_HIT, att.fighter_id, target_id=dfn.fighter_id, value=dealt, x=dfn.x, y=dfn.y, detail=detail_tag)
+
+    def _check_round_end(self, events: List[CombatEvent]) -> None:
+        f0, f1 = self.fighters
+        winner = -1
+        ended = False
+        if f0.hp <= 0.0 and f1.hp <= 0.0:
+            f0.state = FighterState.KO
+            f1.state = FighterState.KO
+            ended = True
+        elif f0.hp <= 0.0:
+            f0.state = FighterState.KO
+            winner = 1
+            ended = True
+        elif f1.hp <= 0.0:
+            f1.state = FighterState.KO
+            winner = 0
+            ended = True
+        elif self.time_left_ticks <= 0:
+            if f0.hp > f1.hp + 1e-4:
+                winner = 0
+            elif f1.hp > f0.hp + 1e-4:
+                winner = 1
+            ended = True
+
+        if not ended:
+            return
+
+        self.round_over = True
+        self.round_winner = winner
+        self.round_banner_ticks = 0
+        if winner in (0, 1):
+            self.scores[winner] += 1
+
+        self._record_event(
+            events, EventType.ROUND_END, winner, value=float(self.round_index), detail="ko" if (f0.hp <= 0.0 or f1.hp <= 0.0) else "timeout"
+        )
+        if self.single_round:
+            self.match_over = True
+            self.match_winner = winner
+            self._record_event(events, EventType.MATCH_END, winner)
+        elif self.scores[0] >= BO3_WINS_NEEDED:
+            self.match_over = True
+            self.match_winner = 0
+            self._record_event(events, EventType.MATCH_END, 0)
+        elif self.scores[1] >= BO3_WINS_NEEDED:
+            self.match_over = True
+            self.match_winner = 1
+            self._record_event(events, EventType.MATCH_END, 1)

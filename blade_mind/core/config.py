@@ -1,0 +1,328 @@
+"""v2.0 Single source of truth: True Naraka katana timings, 4-floor Sunset Pavilion, Showdown & RL."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, Tuple
+
+# ---------------------------------------------------------------------------
+# Window & Arena Layout
+# ---------------------------------------------------------------------------
+WINDOW_WIDTH: int = 1280
+WINDOW_HEIGHT: int = 720
+ARENA_WIDTH: int = 960
+ARENA_HEIGHT: int = 720
+PANEL_WIDTH: int = 320
+
+ARENA_CENTER: Tuple[float, float] = (480.0, 360.0)
+ARENA_RADIUS: float = 330.0
+
+PILLAR_RADIUS: float = 28.0
+PILLAR_POSITIONS: Tuple[Tuple[float, float], ...] = (
+    (346.0, 236.0),
+    (614.0, 236.0),
+    (346.0, 484.0),
+    (614.0, 484.0),
+)
+
+SPAWN_POSITIONS: Tuple[Tuple[float, float], Tuple[float, float]] = (
+    (290.0, 390.0),
+    (670.0, 390.0),
+)
+SPAWN_FACINGS: Tuple[float, float] = (0.0, 3.141592653589793)
+
+# ---------------------------------------------------------------------------
+# Fixed-Timestep Simulation & Fair Human Latency Contract
+# ---------------------------------------------------------------------------
+TICK_RATE: int = 60
+DT: float = 1.0 / TICK_RATE
+ACTION_REPEAT: int = 3  # 50 ms per tactical decision (20 Hz)
+FAIR_DELAY_TICKS: int = 12  # Exact 200 ms human visual-motor reaction latency
+CHEAT_DELAY_TICKS: int = 0  # 0 ms instant input reading cheat baseline
+MAX_DELAY_BUFFER_TICKS: int = 36
+
+ROUND_TIME_LIMIT_TICKS: int = 90 * TICK_RATE  # 90 s per round for deliberate spacing
+BO3_WINS_NEEDED: int = 2
+ROUND_END_BANNER_TICKS: int = 90
+
+# ---------------------------------------------------------------------------
+# Fighter Base Attributes (v2.0 Slower, Deliberate, High-Readability Pacing)
+# ---------------------------------------------------------------------------
+FIGHTER_RADIUS: float = 20.0
+MAX_HP: float = 1000.0
+MAX_STAMINA: float = 100.0
+MAX_RAGE: float = 100.0
+
+MOVE_SPEED: float = 195.0           # Deliberate footwork (was 240)
+CHARGE_MOVE_SPEED: float = 82.0     # Deliberate stalk while charging blue
+HEAL_MOVE_SPEED: float = 65.0       # Slow walk while taking healing pill
+STAMINA_REGEN_PER_SEC: float = 22.0
+STAMINA_REGEN_PAUSE_TICKS: int = 28
+
+RAGE_ON_DEAL_DMG_RATIO: float = 0.11
+RAGE_ON_TAKE_DMG_RATIO: float = 0.15
+RAGE_ON_CLASH: float = 10.0
+RAGE_ON_PARRY_SUCCESS: float = 24.0
+RAGE_ON_BEING_PARRIED: float = 12.0
+
+# ---------------------------------------------------------------------------
+# True Naraka Katana Frame Data (60 Hz ticks, ~1.4x more readable than v1)
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class AttackSpec:
+    startup: int
+    active: int
+    recovery: int
+    range_px: float
+    arc_deg: float
+    lunge_speed: float
+    damage: float
+    hitstun: int
+    knockback_px: float
+    is_blue: bool = False
+    stamina_cost: float = 0.0
+    aegis_damage: float = 25.0
+    cancel_start: int = 999
+    cancel_end: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.startup + self.active + self.recovery
+
+
+# True Naraka 3-hit combo: White 1 -> White 2 -> BLUE 3 (is_blue=True, parryable!)
+WHITE_1 = AttackSpec(
+    startup=11,       # 183 ms readable windup
+    active=6,
+    recovery=18,
+    range_px=96.0,
+    arc_deg=118.0,
+    lunge_speed=135.0,
+    damage=38.0,
+    hitstun=22,
+    knockback_px=24.0,
+    is_blue=False,
+    stamina_cost=6.0,
+    aegis_damage=24.0,
+    cancel_start=14,
+    cancel_end=30,
+)
+WHITE_2 = AttackSpec(
+    startup=11,
+    active=6,
+    recovery=20,
+    range_px=102.0,
+    arc_deg=128.0,
+    lunge_speed=155.0,
+    damage=48.0,
+    hitstun=24,
+    knockback_px=34.0,
+    is_blue=False,
+    stamina_cost=7.0,
+    aegis_damage=28.0,
+    cancel_start=14,
+    cancel_end=32,
+)
+WHITE_3 = AttackSpec(
+    startup=14,       # 233 ms < 200ms (12t) + 67ms parry startup (4t) = 267ms!
+    active=7,
+    recovery=26,
+    range_px=122.0,
+    arc_deg=142.0,
+    lunge_speed=240.0,
+    damage=78.0,
+    hitstun=28,
+    knockback_px=120.0,  # Forces clean neutral reset!
+    is_blue=True,        # Authentic Naraka 3rd-hit Blue Focus (parryable, beats white!)
+    stamina_cost=10.0,
+    aegis_damage=65.0,
+)
+
+# True Blue Focus Charge: near-instant Blue Armor (5 ticks = 83ms)!
+CHARGE_ARMOR_TICKS: int = 5     # 83 ms -> True Blue Super-Armor immune to ALL White & Grapple!
+CHARGE_TIER1_TICKS: int = 32    # 0.53 s -> Clear 1.0 indigo chime
+CHARGE_TIER2_TICKS: int = 66    # 1.10 s -> Clear 2.0 gold double-chime
+CHARGE_MAX_HOLD_TICKS: int = 104
+BLUE_ARMOR_CHIP_RATIO: float = 0.35
+
+# Mathematical Fairness Theorem (strictly preserved in v2.0!):
+#   BLUE_1 startup = 14 ticks (233 ms) < FAIR_DELAY_TICKS (12) + PARRY_STARTUP_TICKS (4) = 16 ticks (267 ms)!
+#   BLUE_2 startup = 15 ticks (250 ms) < 16 ticks (267 ms)!
+#   -> 0ms Cheat AI triggers Parry at t=0 -> active at t=4 < 14 (100% auto-parry, 0% baitable!).
+#   -> 200ms Fair AI sees release at t=12 -> active at t=16 > 15 (MUST read charge tempo, genuinely baitable!).
+BLUE_1 = AttackSpec(
+    startup=14,
+    active=7,
+    recovery=26,
+    range_px=148.0,
+    arc_deg=132.0,
+    lunge_speed=360.0,
+    damage=115.0,
+    hitstun=28,
+    knockback_px=115.0,
+    is_blue=True,
+    stamina_cost=8.0,
+    aegis_damage=85.0,
+)
+BLUE_2 = AttackSpec(
+    startup=15,
+    active=9,
+    recovery=30,
+    range_px=182.0,
+    arc_deg=155.0,
+    lunge_speed=440.0,
+    damage=170.0,
+    hitstun=34,
+    knockback_px=145.0,
+    is_blue=True,
+    stamina_cost=12.0,
+    aegis_damage=135.0,
+)
+
+# Red Parry & High-Payoff Counter Execution (true centerpiece!)
+PARRY_STARTUP_TICKS: int = 4       # 67 ms
+PARRY_ACTIVE_TICKS: int = 18       # 300 ms crisp window
+PARRY_RECOVERY_TICKS: int = 22     # 367 ms whiff punish window
+PARRY_TOTAL_TICKS: int = PARRY_STARTUP_TICKS + PARRY_ACTIVE_TICKS + PARRY_RECOVERY_TICKS
+PARRY_STAMINA_COST: float = 10.0
+PARRY_ARC_DEG: float = 240.0
+PARRY_AEGIS_SHATTER: float = 185.0  # Huge Showdown Aegis shatter on parry!
+
+PARRY_HITSTOP_TICKS: int = 18      # 300 ms dramatic freeze frame
+CLASH_HITSTOP_TICKS: int = 10
+HEAVY_HITSTOP_TICKS: int = 7
+
+DISARM_DURATION_TICKS: int = 84    # 1.4 s disarmed vulnerability
+EXECUTION_WINDOW_TICKS: int = 66
+EXECUTION_TRIGGER_RANGE: float = 245.0
+EXECUTION_SPEC = AttackSpec(
+    startup=10,
+    active=7,
+    recovery=18,
+    range_px=255.0,
+    arc_deg=180.0,
+    lunge_speed=680.0,
+    damage=210.0,       # Crown-jewel burst reward!
+    hitstun=30,
+    knockback_px=155.0,
+    is_blue=False,
+    aegis_damage=160.0,
+)
+
+# Dodge & Charge-Dodge Cancel (蓄转闪)
+DODGE_STAMINA_COST: float = 26.0
+DODGE_IFRAME_TICKS: int = 12
+DODGE_TOTAL_TICKS: int = 18
+DODGE_SPEED: float = 430.0
+FEINT_BAIT_WINDOW_TICKS: int = 26
+
+# Two-step Grapple Hook (Q aim -> LMB fire, strict range limit & 3-spool charges!)
+GRAPPLE_MAX_CHARGES: int = 3
+GRAPPLE_RECHARGE_TICKS: int = 270   # 4.5 s per spool recharge
+GRAPPLE_COOLDOWN_TICKS: int = 75    # 1.25 s internal refire delay (gated by charges)
+GRAPPLE_MISS_COOLDOWN_TICKS: int = 60
+GRAPPLE_MAX_RANGE: float = 360.0    # Clear visual range circle!
+GRAPPLE_PROJECTILE_SPEED: float = 1080.0
+GRAPPLE_PULL_SPEED: float = 680.0
+GRAPPLE_TARGET_STUN_TICKS: int = 18
+GRAPPLE_STRIKE_DAMAGE: float = 45.0
+GRAPPLE_STRIKE_HITSTUN: int = 20
+GRAPPLE_RETRACT_TICKS: int = 12
+
+# Combo Breaker (F) — True uninterruptible escape
+BREAK_COOLDOWN_TICKS: int = 480
+BREAK_STARTUP_TICKS: int = 1
+BREAK_ACTIVE_TICKS: int = 6
+BREAK_RECOVERY_TICKS: int = 9
+BREAK_RADIUS: float = 185.0
+BREAK_DAMAGE: float = 40.0
+BREAK_KNOCKBACK_PX: float = 220.0
+BREAK_HITSTUN_TICKS: int = 28
+
+# Rage Ultimate Awakening (V)
+ULT_STARTUP_TICKS: int = 4
+ULT_ACTIVE_TICKS: int = 6
+ULT_RECOVERY_TICKS: int = 10
+ULT_RADIUS: float = 200.0
+ULT_DAMAGE: float = 70.0
+ULT_KNOCKBACK_PX: float = 220.0
+ULT_HITSTUN_TICKS: int = 26
+AWAKEN_DURATION_TICKS: int = 480
+AWAKEN_SPEED_MULT: float = 1.18
+AWAKEN_DMG_MULT: float = 1.22
+AWAKEN_STAMINA_REGEN_MULT: float = 1.55
+AWAKEN_DODGE_COST_MULT: float = 0.78
+
+# Healing Pill (C) & Soul Bloom (返魂花) — NO dark-zone shrink!
+HEAL_START_CHARGES: int = 2
+HEAL_MAX_CHARGES: int = 3
+HEAL_DURATION_TICKS: int = 108      # 1.8 s channel (cancelable by dodge/attack, broken by damage)
+HEAL_AMOUNT: float = 320.0
+SOUL_BLOOM_RESPAWN_TICKS: int = 1200  # 20 s periodic respawn on courtyard & 2F
+SOUL_BLOOM_HEAL: float = 150.0
+SOUL_BLOOM_RADIUS: float = 22.0
+
+# Multi-Floor Transition
+FLOOR_TRANSITION_COOLDOWN_TICKS: int = 55
+BAMBOO_REVEAL_DIST: float = 135.0   # Stealth bamboo hides fighter beyond 135 px unless attacking
+
+# Showdown Mode (征神之路) Aegis Break
+AEGIS_BREAK_STUN_TICKS: int = 180   # 3.0 s broken vulnerability
+AEGIS_BROKEN_DMG_MULT: float = 1.45
+
+# ---------------------------------------------------------------------------
+# RL / GRU Observation & Action Dimensions (Frozen v2.0 Contract)
+# ---------------------------------------------------------------------------
+OBS_DIM: int = 48
+MOVE_DIR_DIM: int = 9
+COMBAT_ACTION_DIM: int = 11         # 0..10 (added HEAL_C = 10)
+GRU_FEAT_DIM: int = 14
+GRU_SEQ_LEN: int = 48
+NUM_STYLES: int = 4
+
+STYLE_NAMES_CN: Tuple[str, ...] = (
+    "莽夫白刀流",
+    "蓄力赌狗流",
+    "龟缩振刀流",
+    "蓄转闪骗振流",
+)
+
+# ---------------------------------------------------------------------------
+# Xuan-Paper Ink Palette & High-Contrast Move Color Coding
+# ---------------------------------------------------------------------------
+COLOR_PALETTE: Dict[str, Tuple[int, int, int]] = {
+    "paper_bg": (244, 239, 230),
+    "paper_panel": (236, 229, 217),
+    "paper_card": (249, 246, 240),
+    "ink_dark": (28, 28, 30),
+    "ink_mid": (82, 78, 72),
+    "ink_light": (168, 160, 148),
+    "ink_wash": (222, 215, 203),
+    "pillar_fill": (118, 114, 108),
+    "pillar_rim": (62, 58, 54),
+    "wall_fill": (102, 88, 74),
+    "wall_rim": (56, 46, 38),
+    "bamboo_fill": (74, 128, 92),
+    "bamboo_rim": (42, 86, 58),
+    "portal_gold": (196, 146, 54),
+    "bloom_jade": (42, 168, 126),
+    "aegis_silver": (212, 222, 236),
+    "aegis_rim": (90, 118, 152),
+    # Six High-Contrast Move Colors
+    "white_blade": (28, 28, 30),
+    "blue_focus": (29, 95, 214),
+    "blue_tier2": (245, 194, 66),
+    "red_parry": (217, 43, 43),
+    "dodge_gold": (230, 155, 0),
+    "grapple_cyan": (15, 118, 110),
+    "awaken_flame": (234, 88, 12),
+    "heal_jade": (38, 158, 102),
+    # Fighter Identity Accents
+    "p1_accent": (36, 78, 126),
+    "p2_accent": (148, 42, 42),
+    "hp_green": (46, 133, 85),
+    "hp_red": (196, 54, 54),
+    "stamina_gold": (214, 152, 28),
+    "rage_flame": (224, 92, 26),
+    "ghost_tint": (70, 130, 195),
+}

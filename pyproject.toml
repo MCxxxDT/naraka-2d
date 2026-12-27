@@ -1,0 +1,15 @@
+[project]
+name = "naraka-2d"
+version = "2.0.0"
+description = "永劫无间2D (BLADE-MIND) — 200ms 公平人类延迟的永劫式太刀博弈深度 AI 项目"
+requires-python = ">=3.11"
+dependencies = [
+    "pygame-ce>=2.5.0",
+    "numpy>=1.26.0",
+    "matplotlib>=3.9.0",
+    "torch>=2.4.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

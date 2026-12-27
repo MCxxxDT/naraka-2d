@@ -1,0 +1,22 @@
+# Python / uv isolated virtual environment & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.pytest_tmp*/
+.mypy_cache/
+.ruff_cache/
+
+# Generated runtime HTML battle reports & temporary verification screenshots
+reports/
+results/verify_screenshots/
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+*.tmp

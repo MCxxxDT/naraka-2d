@@ -1,0 +1,614 @@
+"""太刀论剑 · BLADE-MIND v2.0 — Full real-game 60 FPS entry point with menus, 4-floor Pavilion & Showdown."""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import os
+import webbrowser
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import pygame
+
+from blade_mind.ai import (
+    Cheat0msAgent,
+    Fair200msPPOAgent,
+    RuleFSMAgent,
+)
+from blade_mind.client import GameScreens, InkRenderer, InputHandler, SoundManager
+from blade_mind.coach import AsyncLLMCoach
+from blade_mind.core.config import (
+    ROUND_END_BANNER_TICKS,
+    STYLE_NAMES_CN,
+    TICK_RATE,
+    WINDOW_HEIGHT,
+    WINDOW_WIDTH,
+)
+from blade_mind.core.features import BaseAgent
+from blade_mind.core.types import (
+    ActionCommand,
+    AIMode,
+    ArenaSnapshot,
+    CoachReview,
+    CombatEvent,
+    GameMode,
+    MatchSummary,
+    ScreenState,
+    TelemetrySnapshot,
+)
+from blade_mind.engine import CombatEngine, DojoTutorial, ShowdownCampaign
+
+AI_MODE_LABELS: Dict[AIMode, str] = {
+    AIMode.RULE_FSM: "传统规则 FSM (200ms)",
+    AIMode.CHEAT_0MS: "0ms 读指令作弊 AI",
+    AIMode.FAIR_200MS_PPO: "200ms 公平深度 AI (PPO+GRU)",
+}
+
+ROUND_READY_GRACE_TICKS: int = 40  # ~0.67s human readiness grace
+
+
+class GameApp:
+    """Top-level real-game orchestrator managing all menus, modes, 4-floor combat, AI, SFX & Coach."""
+
+    def __init__(
+        self,
+        ai_mode: AIMode = AIMode.FAIR_200MS_PPO,
+        spectator: bool = False,
+        debug_overlay: bool = False,
+        slow_motion: bool = False,
+        dda_enabled: bool = True,
+        headless: bool = False,
+        seed: Optional[int] = None,
+        start_screen: Optional[ScreenState] = None,
+        game_mode: GameMode = GameMode.DUEL_1V1,
+        start_floor: int = 0,
+    ) -> None:
+        # Disable Windows Chinese IME interception so WASD/Q/F/C/V/R/H/M/ESC always respond!
+        os.environ.setdefault("SDL_IME_SHOW_UI", "0")
+        if headless:
+            os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+            os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+
+        pygame.init()
+        self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+        if not headless:
+            pygame.display.set_caption("永劫无间2D · BLADE-MIND v2.0  (200ms 公平太刀博弈 AI)")
+            try:
+                pygame.key.stop_text_input()
+            except pygame.error:
+                pass
+
+        self.clock = pygame.time.Clock()
+        self.headless = headless
+
+        # Core decoupled subsystems
+        self.engine = CombatEngine(seed=seed)
+        self.renderer = InkRenderer(screen=self.screen)
+        self.screens = GameScreens()
+        self.sound = SoundManager(volume=0.80, enabled=not headless)
+        self.input_handler = InputHandler(player_id=0, use_live_state=not headless, auto_aim=True)
+        self.coach = AsyncLLMCoach(report_dir="reports")
+
+        # Mode & UI state machine (interactive launches start on MAIN_MENU by default!)
+        self.screen_state: ScreenState = (
+            start_screen if start_screen is not None else (ScreenState.IN_GAME if headless else ScreenState.MAIN_MENU)
+        )
+        self._prev_screen: ScreenState = ScreenState.MAIN_MENU
+        self.game_mode: GameMode = game_mode
+        self.ai_mode: AIMode = ai_mode
+        self.spectator_mode: bool = spectator
+        self.debug_overlay: bool = debug_overlay
+        self.slow_motion: bool = slow_motion
+        self.dda_enabled: bool = dda_enabled
+        self._start_floor: int = max(0, min(3, int(start_floor)))
+
+        # Sync pre-match setup screen defaults
+        self.screens.setup_ai_mode = ai_mode
+        self.screens.setup_floor = self._start_floor
+        self.screens.setup_debug = debug_overlay
+        self.screens.setup_dda = dda_enabled
+        self.screens.setup_spectator = spectator
+
+        # Showdown campaign & Dojo tutorial controllers
+        self.showdown = ShowdownCampaign(seed=seed or 2026)
+        self.dojo = DojoTutorial()
+        self._cleared_stage_title: str = ""
+        self._next_stage_title: str = ""
+
+        # Opponent agent instances
+        self._opponents: Dict[AIMode, BaseAgent] = {
+            AIMode.RULE_FSM: RuleFSMAgent(style="balanced", seed=101),
+            AIMode.CHEAT_0MS: Cheat0msAgent(seed=202),
+            AIMode.FAIR_200MS_PPO: Fair200msPPOAgent(
+                model_path="models/ppo_fair_200ms.pt",
+                gru_path="models/gru_style.pt",
+                dda_enabled=dda_enabled,
+                deterministic=False,
+                seed=303,
+            ),
+        }
+        self._custom_opponent: Optional[BaseAgent] = None
+        self._spectator_p1: BaseAgent = RuleFSMAgent(style="feint_master", seed=404)
+
+        self._arena: ArenaSnapshot = self.engine.reset(seed=seed, single_round=False, start_floor=self._start_floor)
+        self._round_pause_ticks: int = 0
+        self._ready_ticks: int = 0 if (headless or spectator) else ROUND_READY_GRACE_TICKS
+        self._review_requested_for_match: bool = False
+        self._latest_review: Optional[CoachReview] = None
+        self._latest_report_path: str = ""
+        self._sim_accumulator: float = 0.0
+        self._running: bool = True
+
+        self._reset_agents_for_round()
+
+    @property
+    def current_opponent(self) -> BaseAgent:
+        if self._custom_opponent is not None:
+            return self._custom_opponent
+        return self._opponents[self.ai_mode]
+
+    def _reset_agents_for_round(self) -> None:
+        self.current_opponent.reset()
+        self._spectator_p1.reset()
+        self.input_handler.reset()
+
+    # ------------------------------------------------------------------
+    # Mode Starters
+    # ------------------------------------------------------------------
+    def start_duel_mode(
+        self,
+        ai_mode: Optional[AIMode] = None,
+        start_floor: Optional[int] = None,
+        debug: Optional[bool] = None,
+        dda: Optional[bool] = None,
+        spectator: Optional[bool] = None,
+    ) -> None:
+        self.game_mode = GameMode.DUEL_1V1
+        self._custom_opponent = None
+        if ai_mode is not None:
+            self.ai_mode = ai_mode
+        if start_floor is not None:
+            self._start_floor = max(0, min(3, int(start_floor)))
+        if debug is not None:
+            self.debug_overlay = debug
+        if dda is not None:
+            self.dda_enabled = dda
+            fair = self._opponents[AIMode.FAIR_200MS_PPO]
+            if isinstance(fair, Fair200msPPOAgent):
+                fair.set_dda_enabled(dda)
+        if spectator is not None:
+            self.spectator_mode = spectator
+        self.slow_motion = self.screens.default_slowmo
+        self.screen_state = ScreenState.IN_GAME
+        self.restart_match()
+
+    def start_showdown_mode(self) -> None:
+        self.game_mode = GameMode.SHOWDOWN_PVE
+        self.spectator_mode = False
+        self.slow_motion = self.screens.default_slowmo
+        self.showdown.reset()
+        self._load_showdown_stage()
+        self.screen_state = ScreenState.IN_GAME
+
+    def _load_showdown_stage(self) -> None:
+        st = self.showdown.current_stage
+        self._start_floor = st.floor_id
+        if st.ai_preset == "ppo":
+            self.ai_mode = AIMode.FAIR_200MS_PPO
+            self._custom_opponent = None
+        else:
+            self.ai_mode = AIMode.RULE_FSM
+            self._custom_opponent = RuleFSMAgent(style=st.ai_preset, seed=600 + st.stage_index)
+        self._arena = self.engine.reset(
+            single_round=True,
+            start_floor=st.floor_id,
+            multi_floor=True,
+            p1_souljades=self.showdown.owned_jades,
+            boss_aegis=st.boss_aegis,
+            boss_hp=st.boss_hp,
+        )
+        self._round_pause_ticks = 0
+        self._ready_ticks = 0 if self.headless else ROUND_READY_GRACE_TICKS
+        self._review_requested_for_match = False
+        self._latest_review = None
+        self._sim_accumulator = 0.0
+        self._reset_agents_for_round()
+
+    def start_dojo_mode(self) -> None:
+        self.game_mode = GameMode.DOJO_TUTORIAL
+        self.spectator_mode = False
+        self.slow_motion = False
+        self.dojo.reset()
+        self._load_dojo_step()
+        self.screen_state = ScreenState.IN_GAME
+
+    def _load_dojo_step(self) -> None:
+        step = self.dojo.current_step
+        self._start_floor = 0
+        self.ai_mode = AIMode.RULE_FSM
+        self._custom_opponent = RuleFSMAgent(style=step.bot_preset, seed=800 + step.step_num)
+        self._arena = self.engine.reset(
+            single_round=True,
+            start_floor=0,
+            multi_floor=True,
+            boss_aegis=200.0 if step.step_num == 2 else 0.0,
+        )
+        self._ready_ticks = 20 if not self.headless else 0
+        self._review_requested_for_match = False
+        self._latest_review = None
+        self._reset_agents_for_round()
+
+    def restart_match(self) -> None:
+        if self.game_mode == GameMode.SHOWDOWN_PVE:
+            self._load_showdown_stage()
+            return
+        if self.game_mode == GameMode.DOJO_TUTORIAL:
+            self._load_dojo_step()
+            return
+        self._arena = self.engine.reset(
+            single_round=False,
+            start_floor=self._start_floor,
+            multi_floor=True,
+        )
+        self._round_pause_ticks = 0
+        self._ready_ticks = 0 if (self.headless or self.spectator_mode) else ROUND_READY_GRACE_TICKS
+        self._review_requested_for_match = False
+        self._latest_review = None
+        self._sim_accumulator = 0.0
+        self._reset_agents_for_round()
+
+    def switch_ai_mode(self, mode: AIMode) -> None:
+        if self.game_mode != GameMode.DUEL_1V1:
+            return
+        if mode != self.ai_mode:
+            self.ai_mode = mode
+            self._custom_opponent = None
+            self.current_opponent.reset()
+
+    def _trigger_post_match_review(self, is_match_final: bool) -> None:
+        opp = self.current_opponent
+        style_probs = opp.get_style_probs()
+        top_idx = int(max(range(4), key=lambda i: style_probs[i]))
+        dda_lvl, _dda_lbl, delay_ms = opp.get_dda_info()
+        label = (
+            f"征神之路 · {self.showdown.current_stage.boss_name}"
+            if self.game_mode == GameMode.SHOWDOWN_PVE
+            else AI_MODE_LABELS[self.ai_mode]
+        )
+        summary = MatchSummary(
+            ai_mode_name=label,
+            ai_delay_ms=delay_ms,
+            dda_enabled=self.dda_enabled and self.ai_mode == AIMode.FAIR_200MS_PPO,
+            dda_level=dda_lvl,
+            detected_style=STYLE_NAMES_CN[top_idx],
+            style_probs=style_probs,
+            stats=self.engine.stats,
+            is_match_final=is_match_final,
+            timestamp=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        self.coach.request_review(summary, auto_export_html=True)
+
+    def _build_telemetry(self) -> TelemetrySnapshot:
+        opp = self.current_opponent
+        style_probs = opp.get_style_probs()
+        top_idx = int(max(range(4), key=lambda i: style_probs[i]))
+        dda_lvl, dda_label, delay_ms = opp.get_dda_info()
+        ghost = self.engine.delay_buffer.get_ghost_opponent(
+            observer_id=1, delay_ticks=opp.delay_ticks
+        )
+
+        polled = self.coach.poll_result()
+        if polled is not None:
+            self._latest_review = polled
+            if polled.report_path:
+                self._latest_report_path = polled.report_path
+
+        ai_label = (
+            f"征神首领 · {self.showdown.current_stage.boss_name}"
+            if self.game_mode == GameMode.SHOWDOWN_PVE
+            else (
+                f"道场陪练 · {self.dojo.current_step.title}"
+                if self.game_mode == GameMode.DOJO_TUTORIAL
+                else AI_MODE_LABELS[self.ai_mode]
+            )
+        )
+        return TelemetrySnapshot(
+            ai_mode=self.ai_mode,
+            ai_label=ai_label,
+            effective_delay_ms=delay_ms,
+            style_probs=style_probs,
+            detected_style_idx=top_idx,
+            counter_tactic_label=opp.get_counter_tactic_label(),
+            action_probs=opp.get_action_probs(),
+            dda_enabled=self.dda_enabled and self.ai_mode == AIMode.FAIR_200MS_PPO,
+            dda_level=dda_lvl,
+            dda_label=dda_label,
+            spectator_mode=self.spectator_mode,
+            debug_overlay=self.debug_overlay,
+            slow_motion=self.slow_motion,
+            fps=max(1.0, self.clock.get_fps()) if not self.headless else 60.0,
+            ghost_fighter=ghost,
+            coach_status=self.coach.get_status(),
+            latest_review=self._latest_review,
+            game_mode=self.game_mode,
+            grapple_aiming=self.input_handler.grapple_aiming,
+            grapple_aim_pos=self.input_handler.get_mouse_pos(),
+            showdown_stage=self.showdown.current_stage.stage_index if self.game_mode == GameMode.SHOWDOWN_PVE else 0,
+            showdown_boss_name=self.showdown.current_stage.boss_name if self.game_mode == GameMode.SHOWDOWN_PVE else "",
+            dojo_step_title=self.dojo.current_step.title if self.game_mode == GameMode.DOJO_TUTORIAL else "",
+            dojo_step_hint=self.dojo.current_step.hint if self.game_mode == GameMode.DOJO_TUTORIAL else "",
+            dojo_progress=self.dojo.get_progress_label() if self.game_mode == GameMode.DOJO_TUTORIAL else "",
+            active_keys=self.input_handler.get_active_key_labels(),
+            ready_ticks=self._ready_ticks,
+        )
+
+    # ------------------------------------------------------------------
+    # Per-Frame Update
+    # ------------------------------------------------------------------
+    def _handle_menu_action(self, act_name: str, payload: dict) -> None:
+        if act_name != "none":
+            self.sound.play("ui_click")
+        if act_name == "quit":
+            self._running = False
+        elif act_name == "start_showdown":
+            self.start_showdown_mode()
+        elif act_name == "open_duel_setup":
+            self._prev_screen = self.screen_state
+            self.screen_state = ScreenState.DUEL_SETUP
+        elif act_name == "start_duel":
+            self.start_duel_mode(
+                ai_mode=payload.get("ai_mode"),
+                start_floor=payload.get("start_floor"),
+                debug=payload.get("debug"),
+                dda=payload.get("dda"),
+                spectator=payload.get("spectator"),
+            )
+        elif act_name == "start_dojo":
+            self.start_dojo_mode()
+        elif act_name == "open_codex":
+            self._prev_screen = self.screen_state
+            self.screen_state = ScreenState.CODEX
+        elif act_name == "open_settings":
+            self._prev_screen = self.screen_state
+            self.screen_state = ScreenState.SETTINGS
+        elif act_name == "back_prev":
+            self.screen_state = self._prev_screen
+        elif act_name == "back_menu":
+            self.screen_state = ScreenState.MAIN_MENU
+        elif act_name == "resume":
+            self.screen_state = ScreenState.IN_GAME
+        elif act_name == "restart":
+            self.screen_state = ScreenState.IN_GAME
+            self.restart_match()
+        elif act_name == "toggle_mute":
+            if self.sound.enabled and self.screens.volume > 0.01:
+                self.sound.set_volume(0.0)
+                self.screens.volume = 0.0
+            else:
+                self.screens.volume = 0.80
+                self.sound.set_volume(0.80)
+        elif act_name == "set_volume":
+            self.sound.set_volume(float(payload.get("volume", 0.8)))
+        elif act_name == "set_auto_aim":
+            self.input_handler.auto_aim = bool(payload.get("auto_aim", True))
+        elif act_name == "pick_souljade":
+            nxt = self.showdown.pick_souljade_and_advance(str(payload.get("jade_id", "")))
+            if nxt is not None:
+                self._load_showdown_stage()
+                self.screen_state = ScreenState.IN_GAME
+            else:
+                self.screen_state = ScreenState.MAIN_MENU
+
+    def step_frame(self, events: Optional[List[pygame.event.Event]] = None) -> ArenaSnapshot:
+        if events is None:
+            events = pygame.event.get()
+
+        # Non-combat menu / pause / Souljade screens
+        if self.screen_state != ScreenState.IN_GAME:
+            if self.screen_state == ScreenState.PAUSE:
+                # Render paused arena underneath the translucent pause menu
+                self.renderer.render(self._arena, [], self._build_telemetry(), screen=self.screen)
+            self.screens.render(
+                self.screen,
+                self.screen_state,
+                souljade_choices=self.showdown.current_choices,
+                cleared_stage_title=self._cleared_stage_title,
+                next_stage_title=self._next_stage_title,
+                owned_jades=self.showdown.owned_jades,
+                sound_enabled=(self.sound.enabled and self.screens.volume > 0.01),
+            )
+            ma = self.screens.handle_events(
+                self.screen_state,
+                events,
+                souljade_choices=self.showdown.current_choices,
+                mouse_pos=None if not self.headless else None,
+            )
+            self._handle_menu_action(ma.action, ma.payload)
+            if not self.headless:
+                pygame.display.flip()
+            return self._arena
+
+        # Active IN_GAME mode
+        # Dojo Tab skip shortcut
+        if self.game_mode == GameMode.DOJO_TUTORIAL:
+            for ev in events:
+                if ev.type == pygame.KEYDOWN and ev.key == pygame.K_TAB:
+                    self.dojo.skip_step()
+                    if not self.dojo.completed:
+                        self._load_dojo_step()
+
+        step_inc = 0.35 if self.slow_motion else 1.0
+        will_step_sim = (self._sim_accumulator + step_inc) >= 1.0
+        mouse_pos = pygame.mouse.get_pos() if not self.headless else None
+        cmd0_human, flags = self.input_handler.process(
+            events=events,
+            arena=self._arena,
+            mouse_pos=mouse_pos,
+            will_step_sim=will_step_sim,
+        )
+
+        if flags.quit:
+            self._running = False
+            return self._arena
+        if flags.toggle_pause:
+            self.screen_state = ScreenState.PAUSE
+            return self._arena
+        if flags.back_to_menu:
+            self.screen_state = ScreenState.MAIN_MENU
+            return self._arena
+        if flags.switch_ai is not None:
+            self.switch_ai_mode(flags.switch_ai)
+        if flags.toggle_spectator:
+            self.spectator_mode = not self.spectator_mode
+            self._ready_ticks = 0
+            self._spectator_p1.reset()
+        if flags.toggle_debug:
+            self.debug_overlay = not self.debug_overlay
+        if flags.toggle_slowmo:
+            self.slow_motion = not self.slow_motion
+        if flags.toggle_dda:
+            self.dda_enabled = not self.dda_enabled
+            fair_agent = self._opponents[AIMode.FAIR_200MS_PPO]
+            if isinstance(fair_agent, Fair200msPPOAgent):
+                fair_agent.set_dda_enabled(self.dda_enabled)
+        if flags.restart:
+            self.restart_match()
+            self.renderer.render(self._arena, [], self._build_telemetry(), screen=self.screen)
+            if not self.headless:
+                pygame.display.flip()
+            return self._arena
+        if flags.open_report and self._latest_report_path:
+            report_p = Path(self._latest_report_path).resolve()
+            if report_p.is_file() and not self.headless:
+                webbrowser.open(report_p.as_uri())
+
+        self._sim_accumulator += step_inc
+        tick_events: List[CombatEvent] = []
+
+        if self._sim_accumulator >= 1.0:
+            self._sim_accumulator -= 1.0
+
+            if self._arena.match_over:
+                # Showdown progression: if P1 won a non-final stage, open Souljade 3-pick screen!
+                if (
+                    self.game_mode == GameMode.SHOWDOWN_PVE
+                    and self._arena.match_winner == 0
+                    and self.showdown.stage_idx + 1 < 4
+                ):
+                    st = self.showdown.current_stage
+                    nxt_stage = self.showdown.stage_idx + 1
+                    from blade_mind.engine.showdown import SHOWDOWN_STAGES
+                    self._cleared_stage_title = f"第 {st.stage_index} 关 · {st.boss_name}"
+                    self._next_stage_title = f"第 {SHOWDOWN_STAGES[nxt_stage].stage_index} 关 · {SHOWDOWN_STAGES[nxt_stage].boss_name}"
+                    self.showdown.roll_souljade_choices(3)
+                    self.screen_state = ScreenState.SOULJADE_PICK
+                    return self._arena
+
+                if not self._review_requested_for_match:
+                    self._review_requested_for_match = True
+                    self._trigger_post_match_review(is_match_final=True)
+            elif self._arena.round_over:
+                if self._round_pause_ticks <= 0:
+                    self._round_pause_ticks = ROUND_END_BANNER_TICKS
+                    opp = self.current_opponent
+                    if isinstance(opp, Fair200msPPOAgent):
+                        opp.on_round_end(ai_won=(self._arena.round_winner == 1))
+                else:
+                    self._round_pause_ticks -= 1
+                    if self._round_pause_ticks == 0:
+                        self._arena = self.engine.start_next_round()
+                        self._ready_ticks = 0 if (self.headless or self.spectator_mode) else ROUND_READY_GRACE_TICKS
+                        self._reset_agents_for_round()
+            else:
+                opp = self.current_opponent
+                if self.spectator_mode:
+                    p1_self, p1_seen, cur_a = self.engine.delay_buffer.get_perceived_pair(
+                        0, self._spectator_p1.delay_ticks
+                    )
+                    cmd0 = self._spectator_p1.act(p1_self, p1_seen, cur_a)
+                else:
+                    cmd0 = cmd0_human
+
+                if self._ready_ticks > 0:
+                    self._ready_ticks -= 1
+                    cmd1 = ActionCommand()
+                else:
+                    ai_self, ai_seen, cur_a = self.engine.delay_buffer.get_perceived_pair(
+                        1, opp.delay_ticks
+                    )
+                    cmd1 = opp.act(ai_self, ai_seen, cur_a)
+
+                self._arena, tick_events = self.engine.step(cmd0, cmd1)
+                if tick_events:
+                    self.sound.play_events(tick_events)
+                    if isinstance(opp, Fair200msPPOAgent):
+                        opp.record_events(tick_events, opp_id=0, ai_id=1)
+
+                # Dojo tutorial: keep player immortal & auto-advance steps!
+                if self.game_mode == GameMode.DOJO_TUTORIAL:
+                    if self.engine.fighters[0].hp < 400.0:
+                        self.engine.fighters[0].hp = 900.0
+                    if self.engine.fighters[1].hp < 250.0:
+                        self.engine.fighters[1].hp = 850.0
+                    if tick_events and self.dojo.observe_events(tick_events):
+                        self.sound.play("heal_complete")
+                        if not self.dojo.completed:
+                            self._load_dojo_step()
+
+        telemetry = self._build_telemetry()
+        self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen)
+        if not self.headless:
+            pygame.display.flip()
+        return self._arena
+
+    def run(self) -> None:
+        try:
+            while self._running:
+                self.step_frame()
+                self.clock.tick(TICK_RATE)
+        finally:
+            pygame.quit()
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="太刀论剑 · BLADE-MIND v2.0")
+    parser.add_argument("--mode", choices=("menu", "duel", "showdown", "dojo"), default="menu")
+    parser.add_argument("--ai", choices=("fsm", "cheat", "ppo"), default="ppo")
+    parser.add_argument("--floor", type=int, choices=(0, 1, 2, 3), default=0)
+    parser.add_argument("--spectator", action="store_true")
+    parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--slowmo", action="store_true")
+    parser.add_argument("--no-dda", action="store_true")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[List[str]] = None) -> None:
+    args = parse_args(argv)
+    mode_map = {"fsm": AIMode.RULE_FSM, "cheat": AIMode.CHEAT_0MS, "ppo": AIMode.FAIR_200MS_PPO}
+    start_screen = ScreenState.MAIN_MENU if args.mode == "menu" else ScreenState.IN_GAME
+    gm = {
+        "menu": GameMode.DUEL_1V1,
+        "duel": GameMode.DUEL_1V1,
+        "showdown": GameMode.SHOWDOWN_PVE,
+        "dojo": GameMode.DOJO_TUTORIAL,
+    }[args.mode]
+    app = GameApp(
+        ai_mode=mode_map[args.ai],
+        spectator=args.spectator,
+        debug_overlay=args.debug,
+        slow_motion=args.slowmo,
+        dda_enabled=not args.no_dda,
+        start_screen=start_screen,
+        game_mode=gm,
+        start_floor=args.floor,
+    )
+    if args.mode == "showdown":
+        app.start_showdown_mode()
+    elif args.mode == "dojo":
+        app.start_dojo_mode()
+    app.run()
+
+
+if __name__ == "__main__":
+    main()
