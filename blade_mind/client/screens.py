@@ -78,12 +78,36 @@ class GameScreens:
             return self._bg_cache
         surf = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT))
         surf.fill(C["paper_bg"])
+        # Procedural xuan-paper texture: fibres, grain and ink-wash blotches
+        # (no external art assets anywhere in the game).
+        tex = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+        trng = random.Random(7)
+        for _ in range(26):  # soft wash blotches, denser near the edges
+            bx = trng.choice((trng.uniform(0, 260), trng.uniform(WINDOW_WIDTH - 260, WINDOW_WIDTH), trng.uniform(0, WINDOW_WIDTH)))
+            by = trng.uniform(0, WINDOW_HEIGHT)
+            br = trng.uniform(50, 150)
+            for k in range(5, 0, -1):
+                pygame.draw.circle(tex, (168, 158, 140, 7), (int(bx), int(by)), int(br * k / 5))
+        for _ in range(900):  # paper fibres
+            fx, fy = trng.uniform(0, WINDOW_WIDTH), trng.uniform(0, WINDOW_HEIGHT)
+            fa, fl = trng.uniform(0, math.tau), trng.uniform(5, 22)
+            col = (150, 135, 110, trng.randint(10, 26)) if trng.random() < 0.7 else (255, 252, 242, trng.randint(18, 42))
+            pygame.draw.line(tex, col, (fx, fy), (fx + math.cos(fa) * fl, fy + math.sin(fa) * fl), 1)
+        for _ in range(1600):  # grain speckle
+            gx, gy = trng.uniform(0, WINDOW_WIDTH), trng.uniform(0, WINDOW_HEIGHT)
+            tex.set_at((int(gx), int(gy)), (140, 128, 108, trng.randint(12, 34)))
+        surf.blit(tex, (0, 0))
 
         # Distant ink-wash mountain silhouettes
         mtn = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
         pts1 = [(0, 560), (140, 440), (320, 495), (540, 390), (760, 470), (980, 370), (1160, 450), (1280, 410), (1280, 720), (0, 720)]
         pts2 = [(0, 620), (210, 520), (430, 575), (670, 485), (900, 545), (1120, 490), (1280, 540), (1280, 720), (0, 720)]
         pygame.draw.polygon(mtn, (170, 162, 148, 52), pts1)
+        mist = pygame.Surface((WINDOW_WIDTH, 90), pygame.SRCALPHA)
+        for my in range(90):
+            ma = int(46 * math.sin(math.pi * my / 90))
+            pygame.draw.line(mist, (249, 246, 240, ma), (0, my), (WINDOW_WIDTH, my))
+        mtn.blit(mist, (0, 470))
         pygame.draw.polygon(mtn, (130, 124, 114, 65), pts2)
         # Subtle decorative bamboo stalks on left & right edges
         for bx in (42, 68, 1212, 1238):

@@ -35,6 +35,7 @@ from blade_mind.core.config import (
     HEAL_AMOUNT,
     MAX_HP,
     PANEL_WIDTH,
+    resolve_project_path,
     PARRY_ARC_DEG,
     PILLAR_POSITIONS,
     PILLAR_RADIUS,
@@ -101,6 +102,17 @@ _FONT_FILE_GLOBS = {
         "C:/Windows/Fonts/msyh.ttc",
     ),
 }
+# Optional bundled calligraphy fonts (OFL-licensed, e.g. Ma Shan Zheng).
+# Drop the .ttf files into assets/fonts/ and title/brush text picks them up
+# automatically; when absent, system CJK fonts are used as before.
+_BUNDLED_FONT_FILES = {
+    "brush": (
+        "assets/fonts/MaShanZheng-Regular.ttf",
+        "assets/fonts/MaShanZheng.ttf",
+        "assets/fonts/ZhiMangXing-Regular.ttf",
+        "assets/fonts/ZhiMangXing.ttf",
+    ),
+}
 _font_path_cache: Dict[str, Optional[str]] = {}
 _font_cache: Dict[Tuple[str, int, bool], pygame.font.Font] = {}
 
@@ -109,6 +121,11 @@ def find_cjk_font_path(kind: str = "ui") -> Optional[str]:
     """Locate a CJK-capable system font (Microsoft YaHei / SimHei / KaiTi / FangSong / Noto)."""
     if kind in _font_path_cache:
         return _font_path_cache[kind]
+    for rel in _BUNDLED_FONT_FILES.get(kind, ()):
+        bundled = resolve_project_path(rel)
+        if bundled.is_file():
+            _font_path_cache[kind] = str(bundled)
+            return str(bundled)
     names = _BRUSH_FONT_NAMES if kind == "brush" else _UI_FONT_NAMES
     path: Optional[str] = None
     for n in names:
@@ -1541,12 +1558,29 @@ class InkRenderer:
         s0 = pol(cx, cy, face + 1.9, 17)
         s1 = pol(cx, cy, face - 1.9, 17)
         pygame.draw.line(spr, mix(C["paper_card"], acc, 0.15), s0, s1, 3)
-        # head & bun
+        # robe pattern: two ink arcs + collar V, drawn in facing space
+        robe_col = mix(acc, C["paper_card"], 0.38)
+        for rr, a0, a1 in ((14.5, face + 2.25, face + 4.05), (11.0, face + 2.45, face + 3.85)):
+            pts = [pol(cx, cy, a0 + (a1 - a0) * k / 10, rr) for k in range(11)]
+            pygame.draw.lines(spr, robe_col, False, pts, 1)
+        c0 = pol(cx, cy, face - 0.62, 13)
+        c1 = pol(cx, cy, face, 6)
+        c2 = pol(cx, cy, face + 0.62, 13)
+        pygame.draw.lines(spr, robe_col, False, [c0, c1, c2], 2)
+        # head: player wears a topknot with vermilion tie, enemy a straw hat
         pygame.draw.circle(spr, ink, (cx, cy), 8)
-        bx, by = pol(cx, cy, back, 6.5)
-        pygame.draw.circle(spr, ink, (int(bx), int(by)), 4)
-        tx, ty = pol(cx, cy, back, 9.5)
-        pygame.draw.circle(spr, C["p1_accent"] if idx else C["blue_tier2"], (int(tx), int(ty)), 2)
+        if idx == 1 and not ko:
+            hat = pygame.Rect(cx - 13, cy - 13, 26, 26)
+            pygame.draw.ellipse(spr, C["ochre_gold"], hat)
+            pygame.draw.ellipse(spr, mix(C["ochre_gold"], ink, 0.45), hat, 2)
+            pygame.draw.ellipse(spr, mix(C["ochre_gold"], C["paper_card"], 0.25), hat.inflate(-10, -10))
+            pygame.draw.ellipse(spr, mix(C["ochre_gold"], ink, 0.35), hat.inflate(-10, -10), 1)
+            pygame.draw.circle(spr, mix(C["ochre_gold"], ink, 0.3), (cx, cy), 3)
+        else:
+            bx, by = pol(cx, cy, back, 6.5)
+            pygame.draw.circle(spr, ink, (int(bx), int(by)), 4)
+            tx, ty = pol(cx, cy, back, 9.5)
+            pygame.draw.circle(spr, C["vermilion"], (int(tx), int(ty)), 2)
         fx, fy = pol(cx, cy, face, 5.5)
         pygame.draw.circle(spr, mix(C["paper_card"], ink, 0.25), (int(fx), int(fy)), 3)
 
@@ -1706,6 +1740,16 @@ class InkRenderer:
             end = (lerp(s.p0[0], s.p1[0], e), lerp(s.p0[1], s.p1[1], e))
             a = int(255 * clamp(1 - u ** 2))
             w = max(2, int(s.width * (1 - u * 0.7)))
+            dx, dy = end[0] - s.p0[0], end[1] - s.p0[1]
+            ln = math.hypot(dx, dy) or 1.0
+            nx, ny = -dy / ln, dx / ln
+            for off, frac in ((7, 0.30), (13, 0.16), (-6, 0.22)):
+                pygame.draw.line(
+                    self.over, (*s.color, int(a * frac)),
+                    (s.p0[0] + nx * off, s.p0[1] + ny * off),
+                    (end[0] + nx * off, end[1] + ny * off),
+                    max(1, w // 3),
+                )
             pygame.draw.line(self.over, (*s.color, a), s.p0, end, w)
             pygame.draw.line(self.over, (255, 255, 255, int(a * 0.8)), s.p0, end, max(1, w // 4))
 
