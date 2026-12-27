@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="永劫无间2D · BLADE-MIND">
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f7f2e7"/>
+      <stop offset="1" stop-color="#efe7d8"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="360" fill="url(#paper)"/>
+  <!-- distant ink-wash mountains -->
+  <polygon points="0,300 150,215 330,262 545,180 765,248 985,175 1165,238 1280,205 1280,360 0,360" fill="#aaa294" opacity="0.28"/>
+  <polygon points="0,332 215,258 435,300 675,232 905,292 1125,245 1280,282 1280,360 0,360" fill="#827c70" opacity="0.30"/>
+  <!-- bamboo stalks at the edges -->
+  <g stroke="#4a7256" stroke-width="4" opacity="0.35">
+    <line x1="46" y1="0" x2="58" y2="360"/>
+    <line x1="74" y1="0" x2="86" y2="360"/>
+    <line x1="1196" y1="0" x2="1208" y2="360"/>
+    <line x1="1224" y1="0" x2="1236" y2="360"/>
+  </g>
+  <g stroke="#34563f" stroke-width="2" opacity="0.4">
+    <line x1="40" y1="84" x2="62" y2="84"/><line x1="44" y1="176" x2="66" y2="176"/><line x1="48" y1="268" x2="70" y2="268"/>
+    <line x1="68" y1="120" x2="90" y2="120"/><line x1="72" y1="224" x2="94" y2="224"/>
+    <line x1="1190" y1="96" x2="1212" y2="96"/><line x1="1194" y1="196" x2="1216" y2="196"/><line x1="1198" y1="288" x2="1220" y2="288"/>
+    <line x1="1218" y1="140" x2="1240" y2="140"/><line x1="1222" y1="248" x2="1244" y2="248"/>
+  </g>
+  <!-- falling leaves -->
+  <g fill="#4a7e5c" opacity="0.55">
+    <path d="M210 70 q14 4 20 16 q-14 -2 -20 -16"/>
+    <path d="M1030 56 q14 4 20 16 q-14 -2 -20 -16"/>
+    <path d="M1120 150 q12 3 17 14 q-12 -2 -17 -14"/>
+    <path d="M150 168 q12 3 17 14 q-12 -2 -17 -14"/>
+  </g>
+  <!-- double hairline frame -->
+  <rect x="18" y="18" width="1244" height="324" fill="none" stroke="#a8a094" stroke-width="2"/>
+  <rect x="27" y="27" width="1226" height="306" fill="none" stroke="#c9c0ae" stroke-width="1"/>
+  <!-- title -->
+  <text x="612" y="158" text-anchor="middle" font-family="'Noto Serif SC','Songti SC','SimSun',serif" font-size="92" font-weight="700" letter-spacing="10" fill="#1c1c1e">永劫无间 2D</text>
+  <!-- vermilion seal -->
+  <g>
+    <rect x="938" y="84" width="66" height="66" rx="5" fill="#b23426"/>
+    <rect x="946" y="92" width="50" height="50" rx="3" fill="none" stroke="#f9f6f0" stroke-width="2"/>
+    <text x="971" y="133" text-anchor="middle" font-family="'Noto Serif SC','Songti SC','SimSun',serif" font-size="40" font-weight="700" fill="#f9f6f0">刃</text>
+  </g>
+  <!-- vermilion rule -->
+  <line x1="470" y1="196" x2="810" y2="196" stroke="#b23426" stroke-width="3"/>
+  <text x="640" y="238" text-anchor="middle" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="27" letter-spacing="4" fill="#3a3833">200ms 公平延迟的太刀博弈 AI</text>
+  <text x="640" y="282" text-anchor="middle" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="18" letter-spacing="6" fill="#827c70">NARAKA 2D · BLADE-MIND v2.0</text>
+</svg>
