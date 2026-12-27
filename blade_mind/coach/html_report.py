@@ -95,6 +95,11 @@ class HTMLReportGenerator:
             else "—"
         )
 
+        score_label = (
+            f"战果：{p1_score} : {p2_score}"
+            if ("征神" in summary.ai_mode_name or "道场" in summary.ai_mode_name)
+            else f"BO3 比分：{p1_score} : {p2_score}"
+        )
         return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -494,7 +499,7 @@ class HTMLReportGenerator:
       </div>
       <div class="winner-box">
         <div class="winner-label {winner_class}">{winner_title}</div>
-        <div class="bo3-score">BO3 比分：{p1_score} : {p2_score}</div>
+        <div class="bo3-score">{score_label}</div>
         <div class="winner-sub">{winner_sub}</div>
       </div>
     </header>
@@ -616,6 +621,9 @@ def _build_metrics_comparison_svg(stats) -> str:
             float(stats.break_f_uses[1] + stats.ult_v_uses[1]),
             "#EA580C",
         ),
+        ("凝血回春", float(stats.heals_completed[0]), float(stats.heals_completed[1]), "#269E66"),
+        ("跨层换楼", float(stats.floor_transitions[0]), float(stats.floor_transitions[1]), "#C49236"),
+        ("破罡/剑意", float(stats.aegis_breaks[0] + stats.shrines_claimed[0]), float(stats.aegis_breaks[1] + stats.shrines_claimed[1]), "#5A7698"),
     ]
 
     width = 860

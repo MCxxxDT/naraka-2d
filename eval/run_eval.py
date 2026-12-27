@@ -20,7 +20,7 @@ from blade_mind.core.features import BaseAgent
 from blade_mind.engine.combat_engine import CombatEngine
 
 # Configure clean Chinese font stack on Windows (no missing glyph boxes)
-plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "Noto Sans CJK SC", "Noto Sans SC", "WenQuanYi Micro Hei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 FIG_DIR = Path("results/figures")

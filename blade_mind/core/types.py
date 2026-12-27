@@ -133,6 +133,7 @@ class EventType(IntEnum):
     FLOOR_CHANGE = 27
     SOUL_BLOOM_PICKUP = 28
     AEGIS_BROKEN = 29
+    SHRINE_PICKUP = 30
 
 
 @dataclass(frozen=True)
@@ -162,6 +163,17 @@ class GrappleSnapshot:
 @dataclass(frozen=True)
 class SoulBloomSnapshot:
     """Periodic healing Soul Bloom pickup on a floor."""
+
+    floor: int
+    x: float
+    y: float
+    active: bool
+    respawn_ticks: int = 0
+
+
+@dataclass(frozen=True)
+class BladeShrineSnapshot:
+    """Contested Blade Shrine (剑意碑) granting temporary damage & stamina regen buff."""
 
     floor: int
     x: float
@@ -228,6 +240,7 @@ class FighterSnapshot:
     floor_cd: int = 0
     post_grapple_blue_ticks: int = 0
     souljades: Tuple[str, ...] = ()
+    shrine_ticks: int = 0
 
 
 @dataclass(frozen=True)
@@ -262,6 +275,7 @@ class ArenaSnapshot:
     match_winner: int = -1
     multi_floor_enabled: bool = True
     blooms: Tuple[SoulBloomSnapshot, ...] = ()
+    shrines: Tuple[BladeShrineSnapshot, ...] = ()
 
 
 @dataclass
@@ -290,6 +304,7 @@ class RoundStats:
     heals_completed: List[int] = field(default_factory=lambda: [0, 0])
     floor_transitions: List[int] = field(default_factory=lambda: [0, 0])
     aegis_breaks: List[int] = field(default_factory=lambda: [0, 0])
+    shrines_claimed: List[int] = field(default_factory=lambda: [0, 0])
     key_moments: List[str] = field(default_factory=list)
 
 
@@ -347,8 +362,12 @@ class TelemetrySnapshot:
     game_mode: GameMode = GameMode.DUEL_1V1
     grapple_aiming: bool = False
     grapple_aim_pos: Tuple[float, float] = (480.0, 360.0)
-    showdown_stage: int = 0          # 1..4 when in SHOWDOWN_PVE
+    showdown_stage: int = 0          # 1..6 when in SHOWDOWN_PVE
+    showdown_total_stages: int = 6
     showdown_boss_name: str = ""
+    boss_adapt_label: str = ""
+    boss_habit_probs: Tuple[float, float, float, float] = (0.25, 0.25, 0.25, 0.25)
+    boss_habit_rounds: int = 0
     dojo_step_title: str = ""
     dojo_step_hint: str = ""
     dojo_progress: str = ""

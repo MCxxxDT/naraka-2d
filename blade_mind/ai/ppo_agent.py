@@ -15,6 +15,7 @@ from torch.distributions import Categorical
 from blade_mind.ai.dda_controller import DDAController
 from blade_mind.ai.fsm_agent import make_portal_move_cmd, wants_safe_heal
 from blade_mind.ai.gru_style import OnlineStyleClassifier
+from blade_mind.ai.player_profile import PlayerHabitProfile
 from blade_mind.core.config import (
     ACTION_REPEAT,
     CHARGE_TIER1_TICKS,
@@ -188,6 +189,7 @@ class Fair200msPPOAgent(BaseAgent):
 
         self.style_classifier = OnlineStyleClassifier(model_path=gru_path, device=device)
         self.dda = DDAController(enabled=dda_enabled)
+        self._habit_profile: Optional[PlayerHabitProfile] = None
 
         self._tick_counter: int = 0
         self._cached_cmd: ActionCommand = ActionCommand()
@@ -240,12 +242,28 @@ class Fair200msPPOAgent(BaseAgent):
         self.dda.enabled = bool(enabled)
         self.delay_ticks = max(FAIR_DELAY_TICKS, self.dda.effective_delay_ticks)
 
+    def set_habit_profile(self, profile: Optional[PlayerHabitProfile]) -> None:
+        """Attach cross-stage player habit memory (strictly >=200ms strategic prior)."""
+        self._habit_profile = profile
+        if profile is not None and profile.rounds_observed > 0:
+            self.style_classifier.seed_prior(profile.get_style_probs())
+
+    def reset_match(self) -> None:
+        """Full match-level reset (clears cross-round DDA carryover)."""
+        self.dda.reset()
+        self.reset()
+
     def reset(self) -> None:
         self._tick_counter = 0
         self._cached_cmd = ActionCommand()
         self._last_action_probs = ()
         self._dda_feeding_blue = False
-        self.style_classifier.reset()
+        prior = (
+            self._habit_profile.get_style_probs()
+            if (self._habit_profile is not None and self._habit_profile.rounds_observed > 0)
+            else None
+        )
+        self.style_classifier.reset(prior_probs=prior)
         self.dda.reset_round()
         self.delay_ticks = max(FAIR_DELAY_TICKS, self.dda.effective_delay_ticks)
 
@@ -257,6 +275,8 @@ class Fair200msPPOAgent(BaseAgent):
         top_idx = int(np.argmax(probs))
         if float(probs[top_idx]) >= 0.40 and top_idx in _STYLE_COUNTER_LABELS:
             return _STYLE_COUNTER_LABELS[top_idx]
+        if self._habit_profile is not None and self._habit_profile.rounds_observed > 0:
+            return self._habit_profile.get_adaptation_summary()
         return BALANCED_TACTIC_LABEL
 
     def record_events(self, events, opp_id: int = 0, ai_id: int = 1) -> None:
@@ -338,7 +358,7 @@ class Fair200msPPOAgent(BaseAgent):
             if opp_f.state == FighterState.CHARGING and opp_f.charge_ticks >= 21 and dist <= 185.0:
                 bias[CombatAction.PARRY] += 1.25 * s
                 bias[CombatAction.WHITE_ATTACK] += 0.85 * s
-            if 170.0 <= dist <= 360.0:
+            if 170.0 <= dist <= 420.0:
                 bias[CombatAction.GRAPPLE_ENEMY] += 0.90 * s
 
         # General human-like anticipatory read on deep charge when style not yet locked on WHITE_RUSH
@@ -349,6 +369,20 @@ class Fair200msPPOAgent(BaseAgent):
             and dist <= 190.0
         ):
             bias[CombatAction.PARRY] += 1.85 * counter_strength
+
+        # Cross-stage player habit scouting deltas (bounded, strictly >=200ms delayed obs!)
+        if self._habit_profile is not None and self._habit_profile.rounds_observed > 0:
+            d = self._habit_profile.get_tactical_deltas()
+            if d["blue_armor_bias"] > 0.0 and 75.0 <= dist <= 175.0:
+                bias[CombatAction.HOLD_CHARGE] += 2.2 * d["blue_armor_bias"] * counter_strength
+            if d["feint_bias"] > 0.0 and self_f.state == FighterState.CHARGING and self_f.charge_ticks >= 14:
+                bias[CombatAction.DODGE] += 2.8 * d["feint_bias"] * counter_strength
+            if d["parry_caution"] > 0.0 and opp_f.state == FighterState.CHARGING and opp_f.charge_ticks < 24:
+                bias[CombatAction.PARRY] -= 2.4 * d["parry_caution"] * counter_strength
+            if d["parry_vs_blue_bias"] > 0.0 and opp_f.state == FighterState.CHARGING and opp_f.charge_ticks >= 16:
+                bias[CombatAction.PARRY] += 2.5 * d["parry_vs_blue_bias"] * counter_strength
+            if d["rush_heal_bias"] > 0.0 and dist > 160.0:
+                bias[CombatAction.GRAPPLE_ENEMY] += 2.6 * d["rush_heal_bias"] * counter_strength
 
         return bias
 

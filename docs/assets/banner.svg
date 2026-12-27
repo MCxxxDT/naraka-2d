@@ -43,5 +43,5 @@
   <!-- vermilion rule -->
   <line x1="470" y1="196" x2="810" y2="196" stroke="#b23426" stroke-width="3"/>
   <text x="640" y="238" text-anchor="middle" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="27" letter-spacing="4" fill="#3a3833">200ms 公平延迟的太刀博弈 AI</text>
-  <text x="640" y="282" text-anchor="middle" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="18" letter-spacing="6" fill="#827c70">NARAKA 2D · BLADE-MIND v2.0</text>
+  <text x="640" y="282" text-anchor="middle" font-family="'Noto Sans SC','PingFang SC','Microsoft YaHei',sans-serif" font-size="18" letter-spacing="6" fill="#827c70">NARAKA 2D · BLADE-MIND v2.5</text>
 </svg>

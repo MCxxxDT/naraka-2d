@@ -1,4 +1,4 @@
-"""v2.0 Single source of truth: True Naraka katana timings, 4-floor Sunset Pavilion, Showdown & RL."""
+"""v2.5 Single source of truth: True Naraka katana timings, spacious 6-floor Sunset Pavilion, Showdown & RL."""
 
 from __future__ import annotations
 
@@ -29,19 +29,19 @@ ARENA_HEIGHT: int = 720
 PANEL_WIDTH: int = 320
 
 ARENA_CENTER: Tuple[float, float] = (480.0, 360.0)
-ARENA_RADIUS: float = 330.0
+ARENA_RADIUS: float = 540.0  # Spacious 1080px-diameter courtyard (2.68x area vs v2.0)
 
 PILLAR_RADIUS: float = 28.0
 PILLAR_POSITIONS: Tuple[Tuple[float, float], ...] = (
-    (346.0, 236.0),
-    (614.0, 236.0),
-    (346.0, 484.0),
-    (614.0, 484.0),
+    (260.0, 160.0),
+    (700.0, 160.0),
+    (260.0, 560.0),
+    (700.0, 560.0),
 )
 
 SPAWN_POSITIONS: Tuple[Tuple[float, float], Tuple[float, float]] = (
-    (290.0, 390.0),
-    (670.0, 390.0),
+    (250.0, 390.0),
+    (710.0, 390.0),
 )
 SPAWN_FACINGS: Tuple[float, float] = (0.0, 3.141592653589793)
 
@@ -67,9 +67,9 @@ MAX_HP: float = 1000.0
 MAX_STAMINA: float = 100.0
 MAX_RAGE: float = 100.0
 
-MOVE_SPEED: float = 195.0           # Deliberate footwork (was 240)
-CHARGE_MOVE_SPEED: float = 82.0     # Deliberate stalk while charging blue
-HEAL_MOVE_SPEED: float = 65.0       # Slow walk while taking healing pill
+MOVE_SPEED: float = 225.0           # Crisp footwork across larger arenas
+CHARGE_MOVE_SPEED: float = 96.0     # Deliberate stalk while charging blue
+HEAL_MOVE_SPEED: float = 72.0       # Slow walk while taking healing pill
 STAMINA_REGEN_PER_SEC: float = 22.0
 STAMINA_REGEN_PAUSE_TICKS: int = 28
 
@@ -109,9 +109,9 @@ WHITE_1 = AttackSpec(
     startup=11,       # 183 ms readable windup
     active=6,
     recovery=18,
-    range_px=96.0,
-    arc_deg=118.0,
-    lunge_speed=135.0,
+    range_px=76.0,
+    arc_deg=110.0,
+    lunge_speed=125.0,
     damage=38.0,
     hitstun=22,
     knockback_px=24.0,
@@ -125,9 +125,9 @@ WHITE_2 = AttackSpec(
     startup=11,
     active=6,
     recovery=20,
-    range_px=102.0,
-    arc_deg=128.0,
-    lunge_speed=155.0,
+    range_px=82.0,
+    arc_deg=118.0,
+    lunge_speed=140.0,
     damage=48.0,
     hitstun=24,
     knockback_px=34.0,
@@ -141,9 +141,9 @@ WHITE_3 = AttackSpec(
     startup=14,       # 233 ms < 200ms (12t) + 67ms parry startup (4t) = 267ms!
     active=7,
     recovery=26,
-    range_px=122.0,
-    arc_deg=142.0,
-    lunge_speed=240.0,
+    range_px=98.0,
+    arc_deg=130.0,
+    lunge_speed=210.0,
     damage=78.0,
     hitstun=28,
     knockback_px=120.0,  # Forces clean neutral reset!
@@ -168,9 +168,9 @@ BLUE_1 = AttackSpec(
     startup=14,
     active=7,
     recovery=26,
-    range_px=148.0,
-    arc_deg=132.0,
-    lunge_speed=360.0,
+    range_px=116.0,
+    arc_deg=122.0,
+    lunge_speed=310.0,
     damage=115.0,
     hitstun=28,
     knockback_px=115.0,
@@ -182,9 +182,9 @@ BLUE_2 = AttackSpec(
     startup=15,
     active=9,
     recovery=30,
-    range_px=182.0,
-    arc_deg=155.0,
-    lunge_speed=440.0,
+    range_px=142.0,
+    arc_deg=142.0,
+    lunge_speed=380.0,
     damage=170.0,
     hitstun=34,
     knockback_px=145.0,
@@ -208,14 +208,14 @@ HEAVY_HITSTOP_TICKS: int = 7
 
 DISARM_DURATION_TICKS: int = 84    # 1.4 s disarmed vulnerability
 EXECUTION_WINDOW_TICKS: int = 66
-EXECUTION_TRIGGER_RANGE: float = 245.0
+EXECUTION_TRIGGER_RANGE: float = 195.0
 EXECUTION_SPEC = AttackSpec(
     startup=10,
     active=7,
     recovery=18,
-    range_px=255.0,
-    arc_deg=180.0,
-    lunge_speed=680.0,
+    range_px=200.0,
+    arc_deg=165.0,
+    lunge_speed=620.0,
     damage=210.0,       # Crown-jewel burst reward!
     hitstun=30,
     knockback_px=155.0,
@@ -224,10 +224,10 @@ EXECUTION_SPEC = AttackSpec(
 )
 
 # Dodge & Charge-Dodge Cancel (蓄转闪)
-DODGE_STAMINA_COST: float = 26.0
+DODGE_STAMINA_COST: float = 24.0
 DODGE_IFRAME_TICKS: int = 12
 DODGE_TOTAL_TICKS: int = 18
-DODGE_SPEED: float = 430.0
+DODGE_SPEED: float = 470.0
 FEINT_BAIT_WINDOW_TICKS: int = 26
 
 # Two-step Grapple Hook (Q aim -> LMB fire, strict range limit & 3-spool charges!)
@@ -235,9 +235,9 @@ GRAPPLE_MAX_CHARGES: int = 3
 GRAPPLE_RECHARGE_TICKS: int = 270   # 4.5 s per spool recharge
 GRAPPLE_COOLDOWN_TICKS: int = 75    # 1.25 s internal refire delay (gated by charges)
 GRAPPLE_MISS_COOLDOWN_TICKS: int = 60
-GRAPPLE_MAX_RANGE: float = 360.0    # Clear visual range circle!
-GRAPPLE_PROJECTILE_SPEED: float = 1080.0
-GRAPPLE_PULL_SPEED: float = 680.0
+GRAPPLE_MAX_RANGE: float = 420.0    # Scaled for 1080px-diameter arenas!
+GRAPPLE_PROJECTILE_SPEED: float = 1140.0
+GRAPPLE_PULL_SPEED: float = 720.0
 GRAPPLE_TARGET_STUN_TICKS: int = 18
 GRAPPLE_STRIKE_DAMAGE: float = 45.0
 GRAPPLE_STRIKE_HITSTUN: int = 20
@@ -248,7 +248,7 @@ BREAK_COOLDOWN_TICKS: int = 480
 BREAK_STARTUP_TICKS: int = 1
 BREAK_ACTIVE_TICKS: int = 6
 BREAK_RECOVERY_TICKS: int = 9
-BREAK_RADIUS: float = 185.0
+BREAK_RADIUS: float = 142.0
 BREAK_DAMAGE: float = 40.0
 BREAK_KNOCKBACK_PX: float = 220.0
 BREAK_HITSTUN_TICKS: int = 28
@@ -257,7 +257,7 @@ BREAK_HITSTUN_TICKS: int = 28
 ULT_STARTUP_TICKS: int = 4
 ULT_ACTIVE_TICKS: int = 6
 ULT_RECOVERY_TICKS: int = 10
-ULT_RADIUS: float = 200.0
+ULT_RADIUS: float = 156.0
 ULT_DAMAGE: float = 70.0
 ULT_KNOCKBACK_PX: float = 220.0
 ULT_HITSTUN_TICKS: int = 26
@@ -272,9 +272,16 @@ HEAL_START_CHARGES: int = 2
 HEAL_MAX_CHARGES: int = 3
 HEAL_DURATION_TICKS: int = 108      # 1.8 s channel (cancelable by dodge/attack, broken by damage)
 HEAL_AMOUNT: float = 320.0
-SOUL_BLOOM_RESPAWN_TICKS: int = 1200  # 20 s periodic respawn on courtyard & 2F
+SOUL_BLOOM_RESPAWN_TICKS: int = 1200  # 20 s periodic respawn on courtyard, 2F & 3F
 SOUL_BLOOM_HEAL: float = 150.0
 SOUL_BLOOM_RADIUS: float = 22.0
+
+# Blade Shrine (剑意碑) — contested spatial buff objective!
+BLADE_SHRINE_RESPAWN_TICKS: int = 1500  # 25 s respawn
+BLADE_SHRINE_DURATION_TICKS: int = 480  # 8 s sword-qi buff
+BLADE_SHRINE_RADIUS: float = 24.0
+BLADE_SHRINE_DMG_MULT: float = 1.18
+BLADE_SHRINE_STAMINA_MULT: float = 1.35
 
 # Multi-Floor Transition
 FLOOR_TRANSITION_COOLDOWN_TICKS: int = 55

@@ -367,7 +367,7 @@ def extract_observation(
     obs[29] = max(0.0, opp_f.rage / MAX_RAGE)
     obs[30] = float(opp_f.awakened_ticks > 0)
     obs[31] = float(opp_f.state == FighterState.HEALING)
-    obs[32] = float(opp_f.floor - self_f.floor) / 3.0
+    obs[32] = float(opp_f.floor - self_f.floor) / 5.0
     obs[33] = min(1.0, opp_f.charge_ticks / CHARGE_TIER2_TICKS)
     obs[34] = opp_facing_align
     obs[35] = opp_timer

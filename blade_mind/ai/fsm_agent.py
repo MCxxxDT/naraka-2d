@@ -14,6 +14,7 @@ from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
+from blade_mind.ai.player_profile import PlayerHabitProfile
 from blade_mind.core.config import (
     ACTION_REPEAT,
     ARENA_CENTER,
@@ -184,6 +185,7 @@ class RuleFSMAgent(BaseAgent):
         style: Union[str, PlayerStyle] = "balanced",
         seed: Optional[int] = None,
         delay_ticks: int = FAIR_DELAY_TICKS,
+        habit_profile: Optional[PlayerHabitProfile] = None,
     ) -> None:
         if isinstance(style, PlayerStyle):
             style_key = _STYLE_ENUM_TO_NAME[style]
@@ -198,6 +200,7 @@ class RuleFSMAgent(BaseAgent):
         self.name: str = f"FSM-{STYLE_PRESET_LABELS[style_key]}"
         self._rng = np.random.default_rng(seed)
         self._is_dojo: bool = style_key in _DOJO_STYLES
+        self._habit_profile: Optional[PlayerHabitProfile] = habit_profile
 
         if style_key == "novice":
             self._decision_repeat = 6
@@ -219,6 +222,22 @@ class RuleFSMAgent(BaseAgent):
             ("白刀压制", 0.25),
             ("蓄力威慑", 0.20),
         )
+
+    def _habit_deltas(self) -> Dict[str, float]:
+        if self._habit_profile is None or self._habit_profile.rounds_observed <= 0 or self._is_dojo:
+            return {
+                "blue_armor_bias": 0.0,
+                "parry_vs_blue_bias": 0.0,
+                "parry_caution": 0.0,
+                "feint_bias": 0.0,
+                "rush_heal_bias": 0.0,
+            }
+        return self._habit_profile.get_tactical_deltas()
+
+    def get_style_probs(self) -> Tuple[float, float, float, float]:
+        if self._habit_profile is not None and self._habit_profile.rounds_observed > 0:
+            return self._habit_profile.get_style_probs()
+        return (0.25, 0.25, 0.25, 0.25)
 
     def reset(self) -> None:
         self._repeat_left = 0
@@ -242,6 +261,8 @@ class RuleFSMAgent(BaseAgent):
     def get_counter_tactic_label(self) -> str:
         if self._tactic_override:
             return self._tactic_override
+        if self._habit_profile is not None and self._habit_profile.rounds_observed > 0 and not self._is_dojo:
+            return self._habit_profile.get_adaptation_summary()
         return _DEFAULT_TACTIC_LABELS.get(self.style, "均衡立回 · 读节奏博弈")
 
     def get_dda_info(self) -> Tuple[float, str, int]:
@@ -555,6 +576,7 @@ class RuleFSMAgent(BaseAgent):
             return ActionCommand(MoveDir.IDLE, CombatAction.ULTIMATE_V)
 
         # Reactive feint-dodge cancel when opponent flashes red parry!
+        hd = self._habit_deltas()
         if combat_mask[CombatAction.DODGE] and opp_f.state == FighterState.PARRY:
             cancel_prob_map = {
                 "feint_master": 0.92,
@@ -564,14 +586,15 @@ class RuleFSMAgent(BaseAgent):
                 "blue_gamble": 0.08,
                 "novice": 0.05,
             }
-            if self._rng.random() < cancel_prob_map.get(self.style, 0.45):
+            c_prob = min(0.95, cancel_prob_map.get(self.style, 0.45) + hd["feint_bias"])
+            if self._rng.random() < c_prob:
                 self._set_probs([("蓄转闪骗振", 0.82), ("侧闪绕后", 0.12), ("取消蓄力", 0.06)])
                 side = self._pick_strafe()
                 return ActionCommand(side, CombatAction.DODGE)
 
-        # Planned feint-dodge cancel (signature move of feint_master)
+        # Planned feint-dodge cancel (signature move of feint_master + adapted vs parry-heavy players)
         if (
-            self._charge_feint_planned
+            (self._charge_feint_planned or (hd["feint_bias"] >= 0.18 and self._rng.random() < hd["feint_bias"] * 0.4))
             and ct >= self._charge_feint_at
             and ct < CHARGE_TIER2_TICKS + 4
             and combat_mask[CombatAction.DODGE]
@@ -769,6 +792,7 @@ class RuleFSMAgent(BaseAgent):
                 self._set_probs([("怒气觉醒", 0.86), ("震飞反打", 0.10), ("压制斩击", 0.04)])
                 return ActionCommand(MoveDir.FORWARD, CombatAction.ULTIMATE_V)
 
+        hd = self._habit_deltas()
         # 3. Defensive reactions to opponent Blue attacks (WHITE_3 is Blue too!) / Charging
         if opp_f.state in BLUE_ATTACK_STATES and dist < 210.0:
             parry_probs = {
@@ -779,7 +803,8 @@ class RuleFSMAgent(BaseAgent):
                 "white_rush": 0.16,
                 "novice": 0.06,
             }
-            if combat_mask[CombatAction.PARRY] and self._rng.random() < parry_probs.get(self.style, 0.45):
+            p_blue_react = min(0.92, parry_probs.get(self.style, 0.45) + hd["parry_vs_blue_bias"])
+            if combat_mask[CombatAction.PARRY] and self._rng.random() < p_blue_react:
                 self._set_probs([("红振反制", 0.78), ("闪避规避", 0.14), ("硬扛吃招", 0.08)])
                 return ActionCommand(MoveDir.IDLE, CombatAction.PARRY)
             if combat_mask[CombatAction.DODGE] and self._rng.random() < (0.18 if self.style == "novice" else 0.48):
@@ -789,7 +814,7 @@ class RuleFSMAgent(BaseAgent):
         armored_charger = opp_f.blue_armor and opp_f.state == FighterState.CHARGING
         if opp_f.state == FighterState.CHARGING and dist < 195.0:
             # Parry turtle & balanced can be baited by feint-dodge cancels!
-            # A novice player hesitates on fast charges, but recognizes a long telegraphed blue glow (>=28 ticks)
+            # Cross-stage habit adaptation: if player feint-baits often, reduce premature parry!
             novice_parry_p = 0.28 if opp_f.charge_ticks >= 28 else 0.02
             bait_parry_probs = {
                 "parry_turtle": 0.46 if opp_f.charge_ticks >= 16 else 0.18,
@@ -799,9 +824,34 @@ class RuleFSMAgent(BaseAgent):
                 "white_rush": 0.04,
                 "novice": novice_parry_p,
             }
-            if combat_mask[CombatAction.PARRY] and self._rng.random() < bait_parry_probs.get(self.style, 0.12):
+            adj_p = max(0.02, min(0.68, bait_parry_probs.get(self.style, 0.12) + hd["parry_vs_blue_bias"] - hd["parry_caution"]))
+            if combat_mask[CombatAction.PARRY] and self._rng.random() < adj_p:
                 self._set_probs([("预判红振", 0.62), ("观察蓄力", 0.26), ("后撤拉扯", 0.12)])
                 return ActionCommand(MoveDir.IDLE, CombatAction.PARRY)
+
+        # Cross-stage adaptation: player spams white -> proactively charge Blue Armor at mid-range!
+        if (
+            hd["blue_armor_bias"] >= 0.10
+            and opp_f.state in (FighterState.WHITE_1, FighterState.WHITE_2)
+            and 75.0 <= dist <= 165.0
+            and combat_mask[CombatAction.HOLD_CHARGE]
+            and self._rng.random() < hd["blue_armor_bias"] * 1.4
+        ):
+            self._tactic_override = "习得反制 · 蓝霸迎击白刀"
+            self._set_probs([("蓝霸迎击", 0.78), ("蓄力威慑", 0.14), ("拉扯控距", 0.08)])
+            return ActionCommand(MoveDir.FORWARD, CombatAction.HOLD_CHARGE)
+
+        # Cross-stage adaptation: player heals often -> pressure closer with grapple!
+        if (
+            hd["rush_heal_bias"] >= 0.12
+            and 170.0 <= dist <= GRAPPLE_MAX_RANGE
+            and not los_blocked
+            and combat_mask[CombatAction.GRAPPLE_ENEMY]
+            and self._rng.random() < hd["rush_heal_bias"] * 0.65
+        ):
+            self._tactic_override = "习得反制 · 飞索压制打药"
+            self._set_probs([("飞索紧逼", 0.80), ("前压贴身", 0.20)])
+            return ActionCommand(MoveDir.FORWARD, CombatAction.GRAPPLE_ENEMY)
 
         # 3b. Opponent has Blue Armor up: do not throw white into it
         if armored_charger and dist < 205.0:

@@ -401,6 +401,17 @@ def _snd_aegis_broken(rng) -> np.ndarray:
     return _norm(_fade_edges(sig, 5.0), 1.0)
 
 
+def _snd_shrine_pickup(rng) -> np.ndarray:
+    """Resonant sword-spirit chime: shimmering fifth chord + steel blade ring."""
+    layers = []
+    for k, f in enumerate((880.0, 1318.5, 1760.0, 2637.0)):
+        t = _time(0.95)
+        layers.append((_bell(t, f, _METAL) * _exp_env(t, 0.48, 0.001), 0.72 - 0.08 * k, 0.05 * k))
+    air = _bandpass(_noise(int(SAMPLE_RATE * 0.6), rng), 2000, 7500) * _bell_env(_time(0.6), 0.25, 0.6) * 0.14
+    layers.append((air, 1.0, 0.0))
+    return _norm(_fade_edges(_pad(*layers)), 0.85)
+
+
 def _snd_ui_click(rng) -> np.ndarray:
     """Crisp woodblock click."""
     t = _time(0.12)
@@ -442,6 +453,7 @@ def _recipes() -> Dict[str, Tuple[Callable[[np.random.Generator], np.ndarray], f
         "floor_change": (_snd_floor_change, 0.7),
         "bloom_pickup": (_snd_bloom_pickup, 0.85),
         "aegis_broken": (_snd_aegis_broken, 1.0),
+        "shrine_pickup": (_snd_shrine_pickup, 0.85),
         "ui_click": (_snd_ui_click, 0.7),
     }
 
@@ -477,6 +489,7 @@ EVENT_TO_SOUND: Dict[EventType, str] = {
     EventType.FLOOR_CHANGE: "floor_change",
     EventType.SOUL_BLOOM_PICKUP: "bloom_pickup",
     EventType.AEGIS_BROKEN: "aegis_broken",
+    EventType.SHRINE_PICKUP: "shrine_pickup",
 }
 
 

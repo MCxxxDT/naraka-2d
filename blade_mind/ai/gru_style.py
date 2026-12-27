@@ -101,13 +101,29 @@ class OnlineStyleClassifier:
         self.model_loaded = True
         return True
 
-    def reset(self) -> None:
+    def reset(self, prior_probs: Optional[Tuple[float, float, float, float]] = None) -> None:
         self._window.clear()
         self._prev_opp_state = FighterState.IDLE
         self._prev_dist = None
-        self._probs = np.full(NUM_STYLES, 1.0 / NUM_STYLES, dtype=np.float32)
-        self._last_raw = np.full(NUM_STYLES, 1.0 / NUM_STYLES, dtype=np.float32)
+        if prior_probs is not None and len(prior_probs) == NUM_STYLES:
+            arr = np.asarray([max(0.0, float(p)) for p in prior_probs], dtype=np.float32)
+            tot = float(arr.sum())
+            self._prior = (arr / tot) if tot > 1e-6 else np.full(NUM_STYLES, 0.25, dtype=np.float32)
+        else:
+            self._prior = np.full(NUM_STYLES, 0.25, dtype=np.float32)
+        self._probs = self._prior.copy()
+        self._last_raw = self._prior.copy()
         self._steps = 0
+
+    def seed_prior(self, prior_probs: Tuple[float, float, float, float]) -> None:
+        """Seed the initial belief from cross-stage player scouting data (still >=200ms fair)."""
+        arr = np.asarray([max(0.0, float(p)) for p in prior_probs], dtype=np.float32)
+        tot = float(arr.sum())
+        if tot > 1e-6:
+            self._prior = arr / tot
+            if self._steps < 6:
+                self._probs = self._prior.copy()
+                self._last_raw = self._prior.copy()
 
     def update(
         self, opp_delayed: FighterSnapshot, self_realtime: FighterSnapshot
@@ -129,10 +145,10 @@ class OnlineStyleClassifier:
         if self._steps <= 6 or (self._steps % self._infer_every == 0):
             self._last_raw = self._infer_raw()
         raw_probs = self._last_raw
-        # Smoothly blend from uniform during first 8 steps (~0.4 s)
+        # Smoothly blend from initial prior (uniform or cross-stage scouting prior) during first ~0.5 s
         confidence = min(1.0, self._steps / 10.0)
-        uniform = np.full(NUM_STYLES, 0.25, dtype=np.float32)
-        blended = (1.0 - confidence) * uniform + confidence * raw_probs
+        base_prior = getattr(self, "_prior", np.full(NUM_STYLES, 0.25, dtype=np.float32))
+        blended = (1.0 - confidence) * base_prior + confidence * raw_probs
         self._probs = (1.0 - self._ema_alpha) * self._probs + self._ema_alpha * blended
         total = float(self._probs.sum())
         if total > 1e-6:

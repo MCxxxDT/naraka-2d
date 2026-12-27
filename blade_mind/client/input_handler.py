@@ -90,12 +90,33 @@ _SCANCODE_TO_KEY: Dict[int, int] = {
     getattr(pygame, "KSCAN_F3", 60): pygame.K_F3,
     getattr(pygame, "KSCAN_F4", 61): pygame.K_F4,
     getattr(pygame, "KSCAN_ESCAPE", 41): pygame.K_ESCAPE,
+    getattr(pygame, "KSCAN_RETURN", 40): pygame.K_RETURN,
+    getattr(pygame, "KSCAN_TAB", 43): pygame.K_TAB,
 }
 
 _KNOWN_KEYS = (
-    pygame.K_ESCAPE, pygame.K_F1, pygame.K_F2, pygame.K_F3, pygame.K_F4,
+    pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_TAB,
+    pygame.K_F1, pygame.K_F2, pygame.K_F3, pygame.K_F4,
     pygame.K_r, pygame.K_h, pygame.K_v, pygame.K_f, pygame.K_q, pygame.K_e, pygame.K_c, pygame.K_m,
 )
+
+
+def resolve_key_with_scancode(ev: pygame.event.Event) -> int:
+    """Shared IME-proof key resolver: falls back to physical SDL scancode when IME returns key=0."""
+    k = getattr(ev, "key", 0)
+    sc = getattr(ev, "scancode", 0)
+    mapped = _SCANCODE_TO_KEY.get(sc)
+    if mapped is not None and (
+        k not in _MOVE_KEYS
+        and k not in _AI_KEYS
+        and k not in _ATTACK_KEYS
+        and k not in _PARRY_KEYS
+        and k not in _DODGE_KEYS
+        and k not in _HEAL_KEYS
+        and k not in _KNOWN_KEYS
+    ):
+        return mapped
+    return k
 
 # Match-over clickable pill buttons (exact pixel match with InkRenderer._draw_result_card:
 # card centered at (480, 360), h=424 -> card.bottom=572 -> btn.y=572-48=524; three pills of 170x36)
@@ -139,6 +160,7 @@ class InputHandler:
         self._keys: Set[int] = set()
         self._buttons: Set[int] = set()
         self._mouse_pos: Tuple[int, int] = (ARENA_WIDTH // 2, 360)
+        self._camera_offset: Tuple[float, float] = (0.0, 0.0)
         self._last_mouse_pos: Optional[Tuple[int, int]] = None
         self._mouse_active_tick: int = -10_000
         self._aim_angle: Optional[float] = None
@@ -157,8 +179,15 @@ class InputHandler:
         self.auto_aim = bool(enabled)
 
     def get_mouse_pos(self) -> Tuple[int, int]:
-        """Latest known mouse position in window coordinates (arena origin is (0, 0))."""
+        """Latest known mouse position in screen coordinates."""
         return (int(self._mouse_pos[0]), int(self._mouse_pos[1]))
+
+    def get_world_mouse_pos(self) -> Tuple[float, float]:
+        """Latest known mouse position mapped into world coordinates using camera offset."""
+        return (
+            float(self._mouse_pos[0]) + self._camera_offset[0],
+            float(self._mouse_pos[1]) + self._camera_offset[1],
+        )
 
     def cancel_grapple_aim(self) -> None:
         self.grapple_aiming = False
@@ -193,20 +222,7 @@ class InputHandler:
     @staticmethod
     def _resolve_key(ev: pygame.event.Event) -> int:
         """Prefer known key, falling back to physical SDL scancode when IME hijacks key."""
-        k = getattr(ev, "key", 0)
-        sc = getattr(ev, "scancode", 0)
-        mapped = _SCANCODE_TO_KEY.get(sc)
-        if mapped is not None and (
-            k not in _MOVE_KEYS
-            and k not in _AI_KEYS
-            and k not in _ATTACK_KEYS
-            and k not in _PARRY_KEYS
-            and k not in _DODGE_KEYS
-            and k not in _HEAL_KEYS
-            and k not in _KNOWN_KEYS
-        ):
-            return mapped
-        return k
+        return resolve_key_with_scancode(ev)
 
     def _world_move(self) -> Tuple[float, float]:
         mx = my = 0.0
@@ -261,11 +277,13 @@ class InputHandler:
         arena: Optional[ArenaSnapshot] = None,
         mouse_pos: Optional[Tuple[int, int]] = None,
         will_step_sim: bool = True,
+        camera_offset: Tuple[float, float] = (0.0, 0.0),
     ) -> Tuple[ActionCommand, UIFlags]:
         """Consume this tick's pygame events and return (ActionCommand, UIFlags)."""
         if events is None:
             events = pygame.event.get()
         self._tick += 1
+        self._camera_offset = (float(camera_offset[0]), float(camera_offset[1]))
         flags = UIFlags()
         edge_v = edge_f = edge_dodge = edge_parry = edge_e = edge_c = False
         grapple_fire: Optional[Tuple[float, float]] = None
@@ -331,7 +349,9 @@ class InputHandler:
                 elif k == pygame.K_f:
                     edge_f = True
                 elif k == pygame.K_q:
-                    self.grapple_aiming = True  # step 1: enter aim mode (never fires immediately)
+                    # Only enter aim mode when at least 1 spool is available and not on internal CD!
+                    if me is None or (me.grapple_charges > 0 and me.grapple_cd <= 0 and not me.grapple.active):
+                        self.grapple_aiming = True  # step 1: enter aim mode (never fires immediately)
                 elif k == pygame.K_e:
                     edge_e = True
                 elif k in _HEAL_KEYS:
@@ -363,11 +383,12 @@ class InputHandler:
                     if RESULT_CARD_MENU_BTN.collidepoint(pos):
                         flags.back_to_menu = True
                         continue
-                # Step 2 of the Q grapple: LMB fires, RMB cancels.
+                # Step 2 of the Q grapple: LMB fires (mapped into world coords), RMB cancels.
                 if self.grapple_aiming:
                     if ev.button == 1:
                         if self._in_arena(pos):
-                            grapple_fire = self.clamp_grapple_target(me, pos)
+                            wpos = (pos[0] + self._camera_offset[0], pos[1] + self._camera_offset[1])
+                            grapple_fire = self.clamp_grapple_target(me, wpos)
                             self.grapple_aiming = False
                         continue
                     if ev.button == 3:
@@ -545,6 +566,7 @@ class InputHandler:
         if me is None:
             return self._aim_angle
         mx, my = self._mouse_pos
+        wx, wy = mx + self._camera_offset[0], my + self._camera_offset[1]
         # Explicit two-step grapple fire: aim exactly at the clicked world point.
         if combat == CombatAction.GRAPPLE_ENEMY and target is not None:
             dx, dy = target[0] - me.x, target[1] - me.y
@@ -559,9 +581,9 @@ class InputHandler:
             if idx >= 0:
                 self._aim_angle = ang
                 return ang
-        # While the grapple reticle is open, aim strictly follows the mouse cursor.
+        # While the grapple reticle is open, aim strictly follows the mouse cursor in world space.
         if self.grapple_aiming:
-            dx, dy = mx - me.x, my - me.y
+            dx, dy = wx - me.x, wy - me.y
             if dx * dx + dy * dy > 4.0:
                 self._aim_angle = math.atan2(dy, dx)
             return self._aim_angle
@@ -571,7 +593,7 @@ class InputHandler:
             return self._aim_angle
         mouse_recent = (self._tick - self._mouse_active_tick) <= MOUSE_IDLE_TICKS
         if mouse_recent and 0 <= mx < ARENA_WIDTH:
-            dx, dy = mx - me.x, my - me.y
+            dx, dy = wx - me.x, wy - me.y
             if dx * dx + dy * dy > 4.0:
                 self._aim_angle = math.atan2(dy, dx)
                 return self._aim_angle

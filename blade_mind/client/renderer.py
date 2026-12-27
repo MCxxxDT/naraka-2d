@@ -2,29 +2,41 @@
 
 Consumes ONLY ``ArenaSnapshot`` + ``list[CombatEvent]`` + ``TelemetrySnapshot``.
 Contains zero simulation logic: every effect is derived from snapshot fields and events.
+Supports spacious 6-floor world canvases with smooth follow camera, corner minimap,
+Blade Shrines, true bamboo stealth concealment, CJK kinsoku wrapping, and cached surfaces.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import glob
 import math
 import os
 import random
+import re
 from collections import deque
+from dataclasses import dataclass
 from typing import Deque, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pygame
 
+from blade_mind.client.input_handler import (
+    GRAPPLE_CLICK_SLACK,
+    RESULT_CARD_MENU_BTN,
+    RESULT_CARD_REPORT_BTN,
+    RESULT_CARD_RESTART_BTN,
+)
 from blade_mind.core.config import (
     ARENA_CENTER,
     ARENA_HEIGHT,
     ARENA_RADIUS,
     ARENA_WIDTH,
-    BREAK_RADIUS,
+    BLADE_SHRINE_RADIUS,
     BLUE_1,
     BLUE_2,
     BREAK_COOLDOWN_TICKS,
+    BREAK_RADIUS,
     CHARGE_TIER1_TICKS,
     CHARGE_TIER2_TICKS,
     COLOR_PALETTE,
@@ -32,13 +44,10 @@ from blade_mind.core.config import (
     GRAPPLE_COOLDOWN_TICKS,
     GRAPPLE_MAX_CHARGES,
     GRAPPLE_MAX_RANGE,
-    HEAL_AMOUNT,
+    GRAPPLE_RECHARGE_TICKS,
     MAX_HP,
     PANEL_WIDTH,
-    resolve_project_path,
     PARRY_ARC_DEG,
-    PILLAR_POSITIONS,
-    PILLAR_RADIUS,
     STYLE_NAMES_CN,
     TICK_RATE,
     ULT_RADIUS,
@@ -47,11 +56,7 @@ from blade_mind.core.config import (
     WHITE_3,
     WINDOW_HEIGHT,
     WINDOW_WIDTH,
-)
-from blade_mind.client.input_handler import (
-    RESULT_CARD_MENU_BTN,
-    RESULT_CARD_REPORT_BTN,
-    RESULT_CARD_RESTART_BTN,
+    resolve_project_path,
 )
 from blade_mind.core.features import line_intersects_any_pillar
 from blade_mind.core.types import (
@@ -62,14 +67,25 @@ from blade_mind.core.types import (
     FighterSnapshot,
     FighterState,
     GameMode,
+    GrappleSnapshot,
     TelemetrySnapshot,
 )
-from blade_mind.core.world_map import FLOOR_LAYOUTS, FloorLayout, get_floor_layout
+from blade_mind.core.world_map import (
+    FLOOR_LAYOUTS,
+    NUM_FLOORS,
+    FloorLayout,
+    get_floor_layout,
+    get_floor_world_rect,
+)
 
 C = COLOR_PALETTE
 Color = Tuple[int, int, int]
 TAU = math.tau
 Point = Tuple[float, float]
+
+# Padding around each floor's playable bounds inside its cached world canvas
+WORLD_PAD: int = 180
+WORLD_TOP_EXTRA: int = 60  # extra north space for roofs/scrolls/title plaques
 
 # ---------------------------------------------------------------------------
 # Fonts
@@ -83,8 +99,6 @@ _BRUSH_FONT_NAMES = (
     "kaiti", "simkai", "stkaiti", "fangsong", "stfangsong", "notoserifsc", "notoserifcjksc",
     "notoserifcjk", "microsoftyahei", "simhei", "simsun",
 )
-# Direct font-file fallbacks for systems where pygame's name matching misses
-# installed CJK fonts (e.g. Linux Noto Sans CJK .ttc collections).
 _FONT_FILE_GLOBS = {
     "ui": (
         "/usr/share/fonts/**/NotoSansCJK*.ttc",
@@ -102,9 +116,6 @@ _FONT_FILE_GLOBS = {
         "C:/Windows/Fonts/msyh.ttc",
     ),
 }
-# Optional bundled calligraphy fonts (OFL-licensed, e.g. Ma Shan Zheng).
-# Drop the .ttf files into assets/fonts/ and title/brush text picks them up
-# automatically; when absent, system CJK fonts are used as before.
 _BUNDLED_FONT_FILES = {
     "brush": (
         "assets/fonts/MaShanZheng-Regular.ttf",
@@ -115,6 +126,10 @@ _BUNDLED_FONT_FILES = {
 }
 _font_path_cache: Dict[str, Optional[str]] = {}
 _font_cache: Dict[Tuple[str, int, bool], pygame.font.Font] = {}
+
+_KINSOKU_START = frozenset("。，；：、！？）》」】”’,.!?;:)]}%…—")
+_KINSOKU_END = frozenset("（《「【“‘([")
+_TOKEN_RE = re.compile(r"\n|[A-Za-z0-9._:/+\-%]+(?:\s*(?:秒|次|层|关|根|颗|帧|折))?|\s+|.")
 
 
 def find_cjk_font_path(kind: str = "ui") -> Optional[str]:
@@ -171,6 +186,48 @@ def get_font(size: int, kind: str = "ui", bold: bool = False) -> pygame.font.Fon
             f.set_bold(True)
         _font_cache[key] = f
     return f
+
+
+def wrap_cjk_text(text: str, size: int, max_w: int, kind: str = "ui", max_lines: int = 99) -> List[str]:
+    """CJK-aware line wrapping with kinsoku punctuation rules and unbroken number/ASCII runs."""
+    if not text:
+        return []
+    f = get_font(size, kind)
+    tokens = _TOKEN_RE.findall(text)
+    lines: List[str] = []
+    cur = ""
+    for tok in tokens:
+        if tok == "\n":
+            lines.append(cur.rstrip())
+            cur = ""
+            continue
+        if not cur and tok.isspace():
+            continue
+        trial = cur + tok
+        if f.size(trial)[0] <= max_w or not cur:
+            cur = trial
+            continue
+        # Keep closing punctuation glued to previous line (kinsoku start)
+        if tok in _KINSOKU_START:
+            lines.append(cur + tok)
+            cur = ""
+            continue
+        # Keep opening punctuation attached to next line (kinsoku end)
+        carry = ""
+        if cur and cur[-1] in _KINSOKU_END and len(cur) > 1:
+            carry = cur[-1]
+            cur = cur[:-1]
+        lines.append(cur.rstrip())
+        cur = (carry + tok).lstrip()
+    if cur:
+        lines.append(cur.rstrip())
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        last = lines[-1]
+        while last and f.size(last + "…")[0] > max_w:
+            last = last[:-1]
+        lines[-1] = last + "…"
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +309,7 @@ def soft_blur(surf: pygame.Surface, factor: int = 4) -> pygame.Surface:
 
 
 # ---------------------------------------------------------------------------
-# Static background (cached once per process)
+# Textures, pillars, architectural layers & cached world canvases
 # ---------------------------------------------------------------------------
 _bg_cache: Dict[str, pygame.Surface] = {}
 
@@ -260,7 +317,7 @@ _bg_cache: Dict[str, pygame.Surface] = {}
 def _paper_texture(w: int, h: int, base: Color, seed: int) -> pygame.Surface:
     rng = np.random.default_rng(seed)
     grain = rng.normal(0.0, 2.0, (w, h))
-    low_small = rng.normal(0.0, 1.0, (w // 20 + 2, h // 20 + 2))
+    low_small = rng.normal(0.0, 1.0, (max(2, w // 24 + 2), max(2, h // 24 + 2)))
     low_surf = pygame.surfarray.make_surface(np.clip(128 + low_small * 40, 0, 255).astype(np.uint8)[:, :, None].repeat(3, 2))
     low = pygame.transform.smoothscale(low_surf, (w, h))
     low_arr = (pygame.surfarray.array3d(low)[:, :, 0].astype(np.float64) - 128.0) / 40.0
@@ -269,32 +326,31 @@ def _paper_texture(w: int, h: int, base: Color, seed: int) -> pygame.Surface:
     for ch in range(3):
         arr[:, :, ch] = base[ch] + lum
     surf = pygame.surfarray.make_surface(np.clip(arr, 0, 255).astype(np.uint8))
-    # long paper fibers
     fib = pygame.Surface((w, h), pygame.SRCALPHA)
     r = random.Random(seed)
-    for _ in range(int(w * h / 1600)):
+    for _ in range(int(w * h / 2200)):
         x, y = r.uniform(0, w), r.uniform(0, h)
         a = r.uniform(0, TAU)
         ln = r.uniform(6, 26)
-        col = (150, 135, 110, r.randint(10, 26)) if r.random() < 0.7 else (255, 252, 242, r.randint(18, 40))
+        col = (150, 135, 110, r.randint(10, 24)) if r.random() < 0.7 else (255, 252, 242, r.randint(16, 36))
         pygame.draw.line(fib, col, (x, y), pol(x, y, a, ln), 1)
     surf.blit(fib, (0, 0))
-    return surf.convert()
+    return surf.convert() if pygame.display.get_surface() is not None else surf
 
 
 def _mountain_layer(w: int, h: int, seed: int, base_y: float, amp: float, color: Color, alpha: int, flip: bool = False) -> pygame.Surface:
     r = random.Random(seed)
     ph = [r.uniform(0, TAU) for _ in range(4)]
-    layer = pygame.Surface((w // 4, h // 4), pygame.SRCALPHA)
+    layer = pygame.Surface((max(2, w // 6), max(2, h // 6)), pygame.SRCALPHA)
     lw, lh = layer.get_size()
     for x in range(lw):
         xx = x / lw
-        ridge = base_y / 4 - amp / 4 * (
+        ridge = base_y / 6 - amp / 6 * (
             0.55 * math.sin(xx * 5.0 + ph[0]) + 0.3 * math.sin(xx * 11.0 + ph[1]) + 0.18 * math.sin(xx * 23.0 + ph[2]) + 0.6
         )
         top = int(ridge)
         for y in range(max(top, 0), lh):
-            fade = clamp(1.0 - (y - top) / (lh * 0.55 if lh else 1))
+            fade = clamp(1.0 - (y - top) / max(1.0, lh * 0.55))
             layer.set_at((x, y), (*color, int(alpha * fade)))
     layer = pygame.transform.smoothscale(layer, (w, h))
     if flip:
@@ -324,7 +380,7 @@ def _make_pillar_sprite(radius: float, kind: str = "stone") -> pygame.Surface:
 
 
 def _make_floor_pillar_sprite(radius: float, kind: str) -> pygame.Surface:
-    """Red-lacquer hall column (1F/2F) or stone-lion pillar (3F)."""
+    """Red-lacquer hall column (1F/2F/3F) or carved stone-lion pillar (5F)."""
     s = int(radius * 2 + 60)
     spr = pygame.Surface((s, s), pygame.SRCALPHA)
     c = s // 2
@@ -342,7 +398,7 @@ def _make_floor_pillar_sprite(radius: float, kind: str) -> pygame.Surface:
     if kind == "lacquer":
         pygame.draw.circle(spr, (214, 168, 74), (c, c), int(radius * 0.34), 2)
         pygame.draw.circle(spr, (214, 168, 74), (c, c), 3)
-    else:  # stone lion: mane petals + face
+    else:
         for k in range(10):
             a = TAU * k / 10
             px, py = pol(c, c, a, radius * 0.62)
@@ -355,121 +411,18 @@ def _make_floor_pillar_sprite(radius: float, kind: str) -> pygame.Surface:
     return spr
 
 
-def _build_background() -> pygame.Surface:
-    W, H = WINDOW_WIDTH, WINDOW_HEIGHT
-    bg = pygame.Surface((W, H))
-    arena_tex = _paper_texture(ARENA_WIDTH, ARENA_HEIGHT, C["paper_bg"], 11)
-    bg.blit(arena_tex, (0, 0))
-
-    # distant ink-wash mountains (top + bottom corners)
-    for i, (base, amp, col, al) in enumerate(
-        [(80, 110, (150, 148, 142), 120), (130, 90, (120, 118, 114), 110), (175, 70, (90, 90, 90), 95)]
-    ):
-        bg.blit(_mountain_layer(ARENA_WIDTH, ARENA_HEIGHT, 31 + i, base, amp, col, al), (0, 0))
-    for i, (base, amp, col, al) in enumerate([(100, 90, (140, 138, 132), 110), (150, 70, (100, 100, 100), 85)]):
-        bg.blit(_mountain_layer(ARENA_WIDTH, ARENA_HEIGHT, 71 + i, base, amp, col, al, flip=True), (0, 0))
-
-    # arena disc: rice-paper pool with ink-wash vignette
-    cx, cy = int(ARENA_CENTER[0]), int(ARENA_CENTER[1])
-    disc = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
-    R = int(ARENA_RADIUS)
-    for k in range(24):
-        t = k / 23
-        col = mix(C["paper_card"], C["ink_wash"], t ** 2.2)
-        pygame.draw.circle(disc, (*col, 238), (cx, cy), int(R * (1 - t * 0.0) - (23 - k) * 0), 0) if False else None
-    pygame.draw.circle(disc, (*C["paper_card"], 232), (cx, cy), R)
-    for k in range(14):
-        t = k / 13
-        pygame.draw.circle(disc, (*C["ink_wash"], int(14 * t)), (cx, cy), int(R - 38 * (1 - t)), 14)
-    bg.blit(disc, (0, 0))
-
-    # decorative inner geometry (octagon, concentric rings, faint cross)
-    deco = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
-    oct_pts = [pol(cx, cy, TAU * i / 8 + math.pi / 8, 235) for i in range(8)]
-    pygame.draw.polygon(deco, (*C["ink_light"], 90), oct_pts, 2)
-    oct_pts2 = [pol(cx, cy, TAU * i / 8, 110) for i in range(8)]
-    pygame.draw.polygon(deco, (*C["ink_light"], 70), oct_pts2, 1)
-    pygame.draw.circle(deco, (*C["ink_light"], 70), (cx, cy), 300, 1)
-    pygame.draw.circle(deco, (*C["ink_light"], 60), (cx, cy), 70, 1)
-    for i in range(8):
-        a = TAU * i / 8 + math.pi / 8
-        pygame.draw.line(deco, (*C["ink_light"], 40), pol(cx, cy, a, 72), pol(cx, cy, a, 235), 1)
-    # spawn markers (ink dots)
-    for sx, sy in ((300, 360), (660, 360)):
-        pygame.draw.circle(deco, (*C["ink_mid"], 70), (sx, sy), 30, 1)
-        pygame.draw.circle(deco, (*C["ink_mid"], 70), (sx, sy), 4)
-    bg.blit(deco, (0, 0))
-
-    # brush-stroke ring (enso) with dry-brush tapering
-    ring = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
-    rr = random.Random(5)
-    for pas in range(4):
-        jitter = rr.uniform(-1.8, 1.8)
-        start = rr.uniform(0, TAU)
-        span = TAU * (0.97 if pas == 0 else rr.uniform(0.7, 0.95))
-        steps = 220
-        prev = None
-        for i in range(steps + 1):
-            u = i / steps
-            a = start + span * u
-            rad = R + jitter + math.sin(a * 5 + pas) * 1.4
-            w = max(1, int((6.5 - pas * 1.3) * (1.0 - 0.85 * u ** 3) * (0.8 + 0.2 * math.sin(a * 9))))
-            alpha = int((165 - pas * 28) * (1.0 - 0.7 * u))
-            p = pol(cx, cy, a, rad)
-            if prev is not None:
-                pygame.draw.line(ring, (*C["ink_dark"], max(20, alpha)), prev, p, w)
-            prev = p
-    for _ in range(60):  # splatter dots near ring start
-        a = rr.uniform(0, TAU)
-        p = pol(cx, cy, a, R + rr.uniform(-8, 12))
-        pygame.draw.circle(ring, (*C["ink_dark"], rr.randint(40, 110)), (int(p[0]), int(p[1])), rr.randint(1, 2))
-    bg.blit(ring, (0, 0))
-
-    # red seal stamp in arena corner
-    seal = pygame.Surface((46, 46), pygame.SRCALPHA)
-    pygame.draw.rect(seal, (*C["red_parry"], 215), (0, 0, 46, 46), border_radius=5)
-    pygame.draw.rect(seal, (*C["paper_card"], 200), (4, 4, 38, 38), 2, border_radius=3)
-    f = get_font(26, "brush", True)
-    glyph = f.render("武", True, C["paper_card"])
-    seal.blit(glyph, glyph.get_rect(center=(23, 24)))
-    bg.blit(seal, (ARENA_WIDTH - 70, ARENA_HEIGHT - 74))
-
-    # right telemetry panel
-    panel_tex = _paper_texture(PANEL_WIDTH, WINDOW_HEIGHT, C["paper_panel"], 23)
-    bg.blit(panel_tex, (ARENA_WIDTH, 0))
-    edge = pygame.Surface((26, WINDOW_HEIGHT), pygame.SRCALPHA)
-    for x in range(26):
-        pygame.draw.line(edge, (60, 50, 40, int(48 * (1 - x / 26) ** 2)), (x, 0), (x, WINDOW_HEIGHT))
-    bg.blit(edge, (ARENA_WIDTH, 0))
-    pygame.draw.line(bg, C["ink_dark"], (ARENA_WIDTH, 0), (ARENA_WIDTH, WINDOW_HEIGHT), 3)
-    pygame.draw.line(bg, C["ink_light"], (ARENA_WIDTH + 5, 0), (ARENA_WIDTH + 5, WINDOW_HEIGHT), 1)
-    return bg
-
-
-def get_background() -> pygame.Surface:
-    bg = _bg_cache.get("bg")
-    if bg is None:
-        bg = _build_background()
-        _bg_cache["bg"] = bg
-    return bg
-
-
-# ---------------------------------------------------------------------------
-# v2.0 four-floor Sunset Pavilion architectural backgrounds (cached per floor)
-# ---------------------------------------------------------------------------
-def _get_backdrop() -> pygame.Surface:
-    """Arena-sized rice paper + distant ink mountains (no courtyard disc)."""
-    bd = _bg_cache.get("backdrop")
-    if bd is None:
-        bd = _paper_texture(ARENA_WIDTH, ARENA_HEIGHT, C["paper_bg"], 11).copy()
-        for i, (base, amp, col, al) in enumerate(
-            [(80, 110, (150, 148, 142), 120), (130, 90, (120, 118, 114), 110), (175, 70, (90, 90, 90), 95)]
-        ):
-            bd.blit(_mountain_layer(ARENA_WIDTH, ARENA_HEIGHT, 31 + i, base, amp, col, al), (0, 0))
-        for i, (base, amp, col, al) in enumerate([(100, 90, (140, 138, 132), 110), (150, 70, (100, 100, 100), 85)]):
-            bd.blit(_mountain_layer(ARENA_WIDTH, ARENA_HEIGHT, 71 + i, base, amp, col, al, flip=True), (0, 0))
-        _bg_cache["backdrop"] = bd
-    return bd
+def _get_panel_bg() -> pygame.Surface:
+    pb = _bg_cache.get("panel")
+    if pb is None:
+        pb = _paper_texture(PANEL_WIDTH, WINDOW_HEIGHT, C["paper_panel"], 23).copy()
+        edge = pygame.Surface((26, WINDOW_HEIGHT), pygame.SRCALPHA)
+        for x in range(26):
+            pygame.draw.line(edge, (60, 50, 40, int(48 * (1 - x / 26) ** 2)), (x, 0), (x, WINDOW_HEIGHT))
+        pb.blit(edge, (0, 0))
+        pygame.draw.line(pb, C["ink_dark"], (0, 0), (0, WINDOW_HEIGHT), 3)
+        pygame.draw.line(pb, C["ink_light"], (5, 0), (5, WINDOW_HEIGHT), 1)
+        _bg_cache["panel"] = pb
+    return pb
 
 
 def _shadow(surf: pygame.Surface, rect: pygame.Rect, off: Tuple[int, int] = (7, 10), alpha: int = 90, radius: int = 6) -> None:
@@ -488,25 +441,25 @@ def _paint_planks(surf, rect: pygame.Rect, base: Color, dark: Color, seed: int, 
         shade = mix(base, dark, r.uniform(0.0, 0.22))
         pygame.draw.rect(surf, shade, (rect.x, y, rect.w, h))
         pygame.draw.line(surf, mix(base, dark, 0.7), (rect.x, y), (rect.right, y), 1)
-        # staggered plank joints + grain
         jx = rect.x + r.randint(40, 220)
         while jx < rect.right:
             pygame.draw.line(surf, mix(base, dark, 0.65), (jx, y), (jx, y + h), 1)
             jx += r.randint(180, 330)
         if h > 6:
-            for _ in range(4):
+            for _ in range(5):
                 gx = r.randint(rect.x, rect.right - 40)
-                pygame.draw.line(surf, mix(base, dark, 0.35), (gx, y + r.randint(3, h - 3)), (gx + r.randint(20, 80), y + r.randint(3, h - 3)), 1)
+                gy = y + r.randint(3, h - 3)
+                pygame.draw.line(surf, mix(base, dark, 0.35), (gx, gy), (gx + r.randint(20, 80), gy), 1)
         y += plank
 
 
-def _paint_tiles(surf, rect: pygame.Rect, c1: Color, c2: Color, line: Color, tile: int = 40) -> None:
+def _paint_tiles(surf, rect: pygame.Rect, c1: Color, c2: Color, line: Color, tile: int = 44) -> None:
     for iy, y in enumerate(range(rect.y, rect.bottom, tile)):
         for ix, x in enumerate(range(rect.x, rect.right, tile)):
             r = pygame.Rect(x, y, min(tile, rect.right - x), min(tile, rect.bottom - y))
             pygame.draw.rect(surf, c1 if (ix + iy) % 2 == 0 else c2, r)
             pygame.draw.rect(surf, line, r, 1)
-            if (ix + iy) % 3 == 0 and r.w == tile and r.h == tile:  # ink flower motif
+            if (ix + iy) % 3 == 0 and r.w == tile and r.h == tile:
                 pygame.draw.circle(surf, mix(line, c1, 0.5), r.center, 6, 1)
 
 
@@ -524,230 +477,368 @@ def _lbl(surf, s: str, size: int, color: Color, pos, anchor: str = "center", kin
     surf.blit(img, r)
 
 
-def _paint_wall_rect(surf, w, kind: str) -> None:
-    rect = pygame.Rect(int(w.x), int(w.y), int(w.w), int(w.h))
+def _paint_wall_rect(surf, rect: pygame.Rect, label: str, kind: str) -> None:
     _shadow(surf, rect, (4, 6), 100, 3)
     if kind == "facade":
         pygame.draw.rect(surf, C["wall_fill"], rect, border_radius=3)
         for k in range(rect.x + 6, rect.right - 4, 14):
             pygame.draw.line(surf, mix(C["wall_fill"], C["wall_rim"], 0.5), (k, rect.y + 2), (k, rect.bottom - 3), 1)
         pygame.draw.rect(surf, C["wall_rim"], rect, 2, border_radius=3)
-    elif kind == "screen":  # ink-landscape folding screen
+    elif kind == "screen":
         pygame.draw.rect(surf, (232, 224, 202), rect, border_radius=3)
         n = max(2, rect.w // 36)
         for k in range(1, n):
             x = rect.x + rect.w * k // n
             pygame.draw.line(surf, (150, 130, 100), (x, rect.y + 1), (x, rect.bottom - 2), 1)
-        r = random.Random(int(w.x))
+        r = random.Random(int(rect.x))
         for k in range(5):
             bx = rect.x + 10 + k * rect.w / 5
-            pygame.draw.polygon(surf, (110, 112, 112), [(bx, rect.bottom - 4), (bx + 16, rect.y + 6 + r.randint(0, 6)), (bx + 32, rect.bottom - 4)])
+            pygame.draw.polygon(
+                surf, (110, 112, 112),
+                [(bx, rect.bottom - 4), (bx + 16, rect.y + 6 + r.randint(0, 6)), (bx + 32, rect.bottom - 4)],
+            )
         pygame.draw.rect(surf, C["wall_rim"], rect, 3, border_radius=3)
-    elif kind == "lattice":  # carved wooden partition
+    elif kind == "lattice":
         pygame.draw.rect(surf, mix(C["wall_fill"], (230, 200, 150), 0.25), rect, border_radius=3)
         for k in range(rect.x + 6, rect.right, 10):
             pygame.draw.line(surf, C["wall_rim"], (k, rect.y), (k, rect.bottom), 1)
         for k in range(rect.y + 5, rect.bottom, 8):
             pygame.draw.line(surf, C["wall_rim"], (rect.x, k), (rect.right, k), 1)
         pygame.draw.rect(surf, C["wall_rim"], rect, 3, border_radius=3)
+    elif kind == "parapet":
+        pygame.draw.rect(surf, (140, 132, 122), rect, border_radius=3)
+        for k in range(rect.x + 10, rect.right - 6, 22):
+            pygame.draw.line(surf, (96, 90, 82), (k, rect.y + 2), (k, rect.bottom - 2), 2)
+        pygame.draw.rect(surf, (68, 62, 56), rect, 3, border_radius=3)
     else:  # long table
         pygame.draw.rect(surf, (148, 104, 66), rect, border_radius=4)
         pygame.draw.rect(surf, (176, 130, 86), rect.inflate(-6, -6), border_radius=3)
         pygame.draw.rect(surf, (74, 50, 32), rect, 2, border_radius=4)
-        for k in range(3):  # tea set
+        for k in range(3):
             cx = rect.x + 22 + k * (rect.w - 44) // 2
             pygame.draw.circle(surf, (236, 232, 222), (cx, rect.centery), 5)
             pygame.draw.circle(surf, (60, 60, 60), (cx, rect.centery), 5, 1)
-    _lbl(surf, w.label, 11, (246, 238, 220), rect.center, "center", "ui")
+    _lbl(surf, label, 11, (246, 238, 220), rect.center, "center", "ui")
 
 
 def _clouds(surf, rect_area: pygame.Rect, n: int, seed: int, alpha: int = 120) -> None:
     layer = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
     r = random.Random(seed)
     for _ in range(n):
-        cx = r.randint(rect_area.x, rect_area.right)
-        cy = r.randint(rect_area.y, rect_area.bottom)
-        for _k in range(5):
-            ex = cx + r.randint(-60, 60)
-            ey = cy + r.randint(-14, 14)
-            pygame.draw.ellipse(layer, (255, 255, 255, alpha), (ex - r.randint(40, 90), ey - r.randint(12, 26), r.randint(80, 180), r.randint(26, 52)))
+        cx = r.randint(rect_area.x, max(rect_area.x + 1, rect_area.right))
+        cy = r.randint(rect_area.y, max(rect_area.y + 1, rect_area.bottom))
+        for _k in range(4):
+            ex = cx + r.randint(-70, 70)
+            ey = cy + r.randint(-16, 16)
+            pygame.draw.ellipse(layer, (255, 255, 255, alpha), (ex - r.randint(45, 95), ey - r.randint(12, 28), r.randint(90, 190), r.randint(28, 56)))
     surf.blit(soft_blur(layer, 3), (0, 0))
 
 
-def _build_floor_bg(floor: int) -> pygame.Surface:
-    base = get_background()
-    layout = get_floor_layout(floor)
-    if floor == 0:
-        bg = base.copy()
-        arena = bg
-        _paint_courtyard(arena, layout)
-        return bg
-    bg = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT))
-    bg.blit(base, (ARENA_WIDTH, 0), (ARENA_WIDTH, 0, PANEL_WIDTH, WINDOW_HEIGHT))
-    bg.blit(_get_backdrop(), (0, 0))
-    tint = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
-    tint.fill((*layout.theme_tint, 70))
-    bg.blit(tint, (0, 0))
-    bx, by, bw, bh = (int(v) for v in layout.bounds)
-    rect = pygame.Rect(bx, by, bw, bh)
-    if floor == 1:
-        _paint_hall(bg, layout, rect)
-    elif floor == 2:
-        _paint_gallery(bg, layout, rect)
-    else:
-        _paint_terrace(bg, layout, rect)
-    # re-frame the right panel edge (drawn arena content never bleeds over it)
-    bg.blit(base, (ARENA_WIDTH, 0), (ARENA_WIDTH, 0, PANEL_WIDTH, WINDOW_HEIGHT))
-    return bg
+@dataclass
+class _FloorWorldCanvas:
+    surface: pygame.Surface
+    ox: int  # world_x + ox == canvas_x
+    oy: int  # world_y + oy == canvas_y
+    bamboo_overlay: Optional[pygame.Surface] = None
 
 
-def _paint_courtyard(bg: pygame.Surface, layout: FloorLayout) -> None:
-    # northern Sunset Pavilion silhouette above the grand gate
-    gx, gy = 480, 126
-    _shadow(bg, pygame.Rect(300, 70, 360, 58), (6, 10), 80)
-    body = pygame.Rect(318, 96, 324, 34)
-    pygame.draw.rect(bg, (112, 92, 74), body)
-    for k in range(7):
-        x = 330 + k * 48
-        pygame.draw.rect(bg, (150, 38, 34), (x, 98, 8, 32))
-    pygame.draw.rect(bg, C["wall_rim"], body, 2)
-    # tiled roof with up-turned eaves
-    roof = [(292, 100), (330, 66), (630, 66), (668, 100), (642, 96), (318, 96)]
-    pygame.draw.polygon(bg, (52, 50, 54), roof)
-    for k in range(10):
-        x = 340 + k * 29
-        pygame.draw.line(bg, (86, 84, 90), (x, 68), (x - 12, 96), 1)
-    pygame.draw.polygon(bg, C["ink_dark"], roof, 2)
-    _lbl(bg, "落日阁", 22, (232, 190, 96), (480, 82), "center", "brush")
-    # facade walls
-    for w in layout.walls:
-        _paint_wall_rect(bg, w, "facade")
-    # grand gate
-    gate = pygame.Rect(gx - 34, gy - 12, 68, 34)
-    pygame.draw.rect(bg, (122, 34, 30), gate, border_radius=3)
-    pygame.draw.line(bg, (210, 160, 70), (gx, gate.y), (gx, gate.bottom), 2)
-    for dx in (-16, 16):
-        pygame.draw.circle(bg, (214, 168, 74), (gx + dx, gate.centery), 3)
-    pygame.draw.rect(bg, C["ink_dark"], gate, 2, border_radius=3)
-    # stepping stones south of the gate
-    for k in range(5):
-        pygame.draw.ellipse(bg, (172, 166, 154), (468 + (k % 2) * 8 - 14, 162 + k * 26, 30, 17))
+_floor_canvas_cache: Dict[int, _FloorWorldCanvas] = {}
 
 
-def _paint_hall(bg: pygame.Surface, layout: FloorLayout, rect: pygame.Rect) -> None:
-    _shadow(bg, rect.inflate(24, 24), (8, 12), 110)
-    _paint_planks(bg, rect, (188, 150, 108), (128, 92, 60), 7, 24)
-    # central carpet runner (ink-dyed)
-    carpet = pygame.Rect(rect.centerx - 46, rect.y + 6, 92, rect.h - 12)
-    s = pygame.Surface(carpet.size, pygame.SRCALPHA)
-    s.fill((96, 34, 34, 70))
-    bg.blit(s, carpet)
-    pygame.draw.rect(bg, (150, 70, 60), carpet, 2)
-    _paint_beam_border(bg, rect, 12)
-    # south door
-    door = pygame.Rect(480 - 44, rect.bottom + 2, 88, 14)
-    pygame.draw.rect(bg, (120, 34, 30), door, border_radius=3)
-    pygame.draw.rect(bg, (214, 168, 74), door, 2, border_radius=3)
-    for w in layout.walls:
-        _paint_wall_rect(bg, w, "screen" if "屏风" in w.label else "lattice")
-    # hanging scrolls on north wall
-    for k in range(3):
-        sx = rect.x + 90 + k * 230
-        pygame.draw.rect(bg, (236, 226, 200), (sx, rect.y - 22, 22, 30))
-        pygame.draw.rect(bg, C["ink_dark"], (sx, rect.y - 22, 22, 30), 1)
-        pygame.draw.line(bg, C["ink_mid"], (sx + 6, rect.y - 14), (sx + 16, rect.y - 4), 2)
-    _lbl(bg, layout.name_cn, 16, (96, 66, 44), (rect.centerx, rect.y - 30), "center", "brush")
-
-
-def _paint_gallery(bg: pygame.Surface, layout: FloorLayout, rect: pygame.Rect) -> None:
-    _shadow(bg, rect.inflate(24, 24), (8, 12), 110)
-    _paint_tiles(bg, rect, (218, 212, 198), (206, 199, 184), (160, 150, 132), 40)
-    border = pygame.Rect(rect.x + 10, rect.y + 10, rect.w - 20, rect.h - 20)
-    pygame.draw.rect(bg, (150, 122, 84), border, 3)
-    _paint_beam_border(bg, rect, 12, (92, 58, 42))
-    # south window (drop point) lattice
-    win = pygame.Rect(480 - 46, rect.bottom + 1, 92, 14)
-    pygame.draw.rect(bg, (178, 204, 214), win)
-    for k in range(win.x + 12, win.right, 12):
-        pygame.draw.line(bg, (92, 58, 42), (k, win.y), (k, win.bottom), 2)
-    pygame.draw.rect(bg, (92, 58, 42), win, 2)
-    for w in layout.walls:
-        _paint_wall_rect(bg, w, "table")
-    # carved screen backdrop on north wall
-    for k in range(4):
-        pygame.draw.rect(bg, (120, 88, 60), (rect.x + 70 + k * 120, rect.y - 20, 80, 20), border_radius=3)
-        pygame.draw.rect(bg, (74, 50, 32), (rect.x + 70 + k * 120, rect.y - 20, 80, 20), 2, border_radius=3)
-        pygame.draw.circle(bg, (214, 168, 74), (rect.x + 110 + k * 120, rect.y - 10), 5, 1)
-    _lbl(bg, layout.name_cn, 16, (92, 58, 42), (rect.centerx, rect.y - 30), "center", "brush")
-
-
-def _paint_terrace(bg: pygame.Surface, layout: FloorLayout, rect: pygame.Rect) -> None:
-    mist = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
-    for y in range(ARENA_HEIGHT):
-        t = y / ARENA_HEIGHT
-        col = mix((206, 220, 236), (240, 243, 247), t)
-        pygame.draw.line(mist, (*col, 170), (0, y), (ARENA_WIDTH, y))
-    bg.blit(mist, (0, 0))
-    _clouds(bg, pygame.Rect(0, 40, ARENA_WIDTH, ARENA_HEIGHT - 80), 14, 5, 120)
-    _shadow(bg, rect.inflate(20, 20), (10, 16), 130)
-    _paint_tiles(bg, rect, (204, 204, 200), (192, 192, 188), (150, 150, 146), 54)
-    # pale stone balustrade with posts
-    pygame.draw.rect(bg, (226, 226, 222), rect.inflate(20, 20), 10, border_radius=4)
-    pygame.draw.rect(bg, (120, 120, 118), rect.inflate(30, 30), 2, border_radius=4)
-    for px in range(rect.x - 4, rect.right + 8, 54):
-        for py_ in (rect.y - 10, rect.bottom + 10):
-            pygame.draw.circle(bg, (240, 240, 236), (px, py_), 6)
-            pygame.draw.circle(bg, (120, 120, 118), (px, py_), 6, 1)
-    # south flying eave (drop point)
-    for k in range(7):
-        ex = 480 - 3 * 26 + k * 26
-        pygame.draw.arc(bg, (60, 60, 66), (ex - 14, rect.bottom + 8, 28, 24), math.pi, TAU, 5)
-    pygame.draw.line(bg, (60, 60, 66), (480 - 96, rect.bottom + 20), (480 + 96, rect.bottom + 20), 3)
-    # drifting cloud veil in front of terrace edges
-    _clouds(bg, pygame.Rect(0, rect.bottom - 10, ARENA_WIDTH, 120), 5, 9, 150)
-    _lbl(bg, layout.name_cn, 16, (70, 82, 100), (rect.centerx, rect.y - 28), "center", "brush")
-
-
-_floor_bg_cache: Dict[int, pygame.Surface] = {}
-
-
-def get_floor_background(floor: int) -> pygame.Surface:
-    """Cached 1280x720 background (arena + right panel) for one architectural floor."""
-    fl = int(floor) if int(floor) in FLOOR_LAYOUTS else 0
-    bg = _floor_bg_cache.get(fl)
-    if bg is None:
-        bg = _build_floor_bg(fl)
-        _floor_bg_cache[fl] = bg
-    return bg
-
-
-def _make_bamboo_overlay() -> pygame.Surface:
-    """Translucent green-ink stealth bamboo groves (drawn ABOVE fighters on the courtyard)."""
-    surf = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
-    r = random.Random(77)
-    for b in FLOOR_LAYOUTS[0].bamboos:
-        pygame.draw.circle(surf, (*C["bamboo_fill"], 52), (int(b.x), int(b.y)), int(b.radius))
-        pygame.draw.circle(surf, (*C["bamboo_rim"], 120), (int(b.x), int(b.y)), int(b.radius), 2)
-        for _ in range(26):
+def _build_bamboo_overlay(layout: FloorLayout, cw: int, ch: int, ox: int, oy: int) -> Optional[pygame.Surface]:
+    if not layout.bamboos:
+        return None
+    surf = pygame.Surface((cw, ch), pygame.SRCALPHA)
+    r = random.Random(77 + layout.floor_id * 17)
+    for b in layout.bamboos:
+        bx, by = b.x + ox, b.y + oy
+        pygame.draw.circle(surf, (*C["bamboo_fill"], 52), (int(bx), int(by)), int(b.radius))
+        pygame.draw.circle(surf, (*C["bamboo_rim"], 125), (int(bx), int(by)), int(b.radius), 2)
+        for _ in range(28):
             a = r.uniform(0, TAU)
-            d = b.radius * math.sqrt(r.uniform(0, 1)) * 0.95
-            sx, sy = b.x + math.cos(a) * d, b.y + math.sin(a) * d
+            d = b.radius * math.sqrt(r.uniform(0, 1)) * 0.94
+            sx, sy = bx + math.cos(a) * d, by + math.sin(a) * d
             h = r.uniform(26, 48)
-            col = (*mix(C["bamboo_fill"], C["bamboo_rim"], r.uniform(0, 1)), r.randint(120, 175))
+            col = (*mix(C["bamboo_fill"], C["bamboo_rim"], r.uniform(0, 1)), r.randint(125, 178))
             pygame.draw.line(surf, col, (sx, sy + h * 0.5), (sx + r.uniform(-3, 3), sy - h * 0.5), 3)
-            for j in range(1, 3):  # nodes
+            for j in range(1, 3):
                 ny = sy - h * 0.5 + h * j / 3
                 pygame.draw.line(surf, (*C["bamboo_rim"], 190), (sx - 3, ny), (sx + 3, ny), 1)
-            for _l in range(3):  # leaves
+            for _l in range(3):
                 la = r.uniform(-2.8, -0.3)
                 lx, ly = sx + math.cos(la) * 16, sy - h * 0.5 + math.sin(la) * 12
                 pygame.draw.line(surf, (*C["bamboo_fill"], 165), (sx, sy - h * 0.5), (lx, ly), 2)
-        _lbl(surf, "竹林·隐匿", 12, C["bamboo_rim"], (b.x, b.y + b.radius + 12), "center", "ui")
+        _lbl(surf, "竹林·隐匿", 12, C["bamboo_rim"], (bx, by + b.radius + 12), "center", "ui")
     return surf
 
 
+def _build_floor_canvas(floor: int) -> _FloorWorldCanvas:
+    layout = get_floor_layout(floor)
+    fx, fy, fw, fh = get_floor_world_rect(floor)
+    cw = int(math.ceil(fw + WORLD_PAD * 2))
+    ch = int(math.ceil(fh + WORLD_PAD * 2 + WORLD_TOP_EXTRA))
+    ox = int(round(WORLD_PAD - fx))
+    oy = int(round(WORLD_PAD + WORLD_TOP_EXTRA - fy))
+
+    surf = _paper_texture(cw, ch, C["paper_bg"], 11 + floor * 13).copy()
+    for i, (base, amp, col, al) in enumerate(
+        [(120, 150, (150, 148, 142), 105), (190, 110, (120, 118, 114), 95), (255, 85, (90, 90, 90), 80)]
+    ):
+        surf.blit(_mountain_layer(cw, ch, 31 + floor * 5 + i, base, amp, col, al), (0, 0))
+    for i, (base, amp, col, al) in enumerate([(140, 110, (140, 138, 132), 95), (210, 85, (100, 100, 100), 75)]):
+        surf.blit(_mountain_layer(cw, ch, 71 + floor * 5 + i, base, amp, col, al, flip=True), (0, 0))
+
+    if floor > 0:
+        tint = pygame.Surface((cw, ch), pygame.SRCALPHA)
+        tint.fill((*layout.theme_tint, 65))
+        surf.blit(tint, (0, 0))
+
+    def to_c(wx: float, wy: float) -> Tuple[int, int]:
+        return (int(round(wx + ox)), int(round(wy + oy)))
+
+    if floor == 0:
+        _paint_courtyard_world(surf, layout, ox, oy)
+    else:
+        bx, by, bw, bh = (int(round(v)) for v in layout.bounds)
+        rect = pygame.Rect(bx + ox, by + oy, bw, bh)
+        if floor == 1:
+            _paint_hall_world(surf, layout, rect, ox, oy)
+        elif floor == 2:
+            _paint_gallery_world(surf, layout, rect, ox, oy)
+        elif floor == 3:
+            _paint_corridor_world(surf, layout, rect, ox, oy)
+        elif floor == 4:
+            _paint_yard_world(surf, layout, rect, ox, oy)
+        else:
+            _paint_terrace_world(surf, layout, rect, ox, oy)
+
+    # Red seal stamp placed cleanly outside bottom-right arena edge
+    rx, ry = to_c(fx + fw - 44, fy + fh - 44)
+    seal = pygame.Surface((42, 42), pygame.SRCALPHA)
+    pygame.draw.rect(seal, (*C["red_parry"], 205), (0, 0, 42, 42), border_radius=5)
+    pygame.draw.rect(seal, (*C["paper_card"], 195), (4, 4, 34, 34), 2, border_radius=3)
+    glyph = get_font(24, "brush", True).render("武", True, C["paper_card"])
+    seal.blit(glyph, glyph.get_rect(center=(21, 22)))
+    surf.blit(seal, (rx - 21, ry - 21))
+
+    bamboo = _build_bamboo_overlay(layout, cw, ch, ox, oy)
+    return _FloorWorldCanvas(surface=surf, ox=ox, oy=oy, bamboo_overlay=bamboo)
+
+
+def _paint_courtyard_world(surf: pygame.Surface, layout: FloorLayout, ox: int, oy: int) -> None:
+    cw, ch = surf.get_size()
+    cx, cy = int(ARENA_CENTER[0] + ox), int(ARENA_CENTER[1] + oy)
+    R = int(ARENA_RADIUS)
+
+    disc = pygame.Surface((cw, ch), pygame.SRCALPHA)
+    pygame.draw.circle(disc, (*C["paper_card"], 234), (cx, cy), R)
+    for k in range(16):
+        t = k / 15
+        pygame.draw.circle(disc, (*C["ink_wash"], int(15 * t)), (cx, cy), int(R - 48 * (1 - t)), 18)
+    surf.blit(disc, (0, 0))
+
+    # Scaled inner geometric floor markings for spacious courtyard
+    deco = pygame.Surface((cw, ch), pygame.SRCALPHA)
+    oct_pts = [pol(cx, cy, TAU * i / 8 + math.pi / 8, int(R * 0.72)) for i in range(8)]
+    pygame.draw.polygon(deco, (*C["ink_light"], 88), oct_pts, 2)
+    oct_pts2 = [pol(cx, cy, TAU * i / 8, int(R * 0.34)) for i in range(8)]
+    pygame.draw.polygon(deco, (*C["ink_light"], 68), oct_pts2, 1)
+    pygame.draw.circle(deco, (*C["ink_light"], 72), (cx, cy), int(R * 0.90), 1)
+    pygame.draw.circle(deco, (*C["ink_light"], 62), (cx, cy), 90, 1)
+    for i in range(8):
+        a = TAU * i / 8 + math.pi / 8
+        pygame.draw.line(deco, (*C["ink_light"], 38), pol(cx, cy, a, 92), pol(cx, cy, a, R * 0.72), 1)
+    for sx, sy in (layout.spawn_p0, layout.spawn_p1):
+        pygame.draw.circle(deco, (*C["ink_mid"], 70), (int(sx + ox), int(sy + oy)), 32, 1)
+        pygame.draw.circle(deco, (*C["ink_mid"], 70), (int(sx + ox), int(sy + oy)), 4)
+    surf.blit(deco, (0, 0))
+
+    # Dry-brush enso perimeter
+    ring = pygame.Surface((cw, ch), pygame.SRCALPHA)
+    rr = random.Random(5)
+    for pas in range(4):
+        jitter = rr.uniform(-2.0, 2.0)
+        start = rr.uniform(0, TAU)
+        span = TAU * (0.97 if pas == 0 else rr.uniform(0.7, 0.95))
+        steps = 260
+        prev = None
+        for i in range(steps + 1):
+            u = i / steps
+            a = start + span * u
+            rad = R + jitter + math.sin(a * 5 + pas) * 1.6
+            w = max(1, int((7.0 - pas * 1.4) * (1.0 - 0.85 * u ** 3) * (0.8 + 0.2 * math.sin(a * 9))))
+            alpha = int((168 - pas * 28) * (1.0 - 0.7 * u))
+            p = pol(cx, cy, a, rad)
+            if prev is not None:
+                pygame.draw.line(ring, (*C["ink_dark"], max(20, alpha)), prev, p, w)
+            prev = p
+    for _ in range(90):
+        a = rr.uniform(0, TAU)
+        p = pol(cx, cy, a, R + rr.uniform(-10, 14))
+        pygame.draw.circle(ring, (*C["ink_dark"], rr.randint(40, 110)), (int(p[0]), int(p[1])), rr.randint(1, 2))
+    surf.blit(ring, (0, 0))
+
+    # Sunset Pavilion silhouette above the grand gate at (480, -126)
+    gx, gy = int(480 + ox), int(-126 + oy)
+    _shadow(surf, pygame.Rect(gx - 180, gy - 58, 360, 58), (6, 10), 80)
+    body = pygame.Rect(gx - 162, gy - 30, 324, 34)
+    pygame.draw.rect(surf, (112, 92, 74), body)
+    for k in range(7):
+        x = gx - 150 + k * 48
+        pygame.draw.rect(surf, (150, 38, 34), (x, gy - 28, 8, 32))
+    pygame.draw.rect(surf, C["wall_rim"], body, 2)
+    roof = [(gx - 188, gy - 26), (gx - 150, gy - 62), (gx + 150, gy - 62), (gx + 188, gy - 26), (gx + 162, gy - 30), (gx - 162, gy - 30)]
+    pygame.draw.polygon(surf, (52, 50, 54), roof)
+    for k in range(10):
+        x = gx - 140 + k * 29
+        pygame.draw.line(surf, (86, 84, 90), (x, gy - 60), (x - 12, gy - 30), 1)
+    pygame.draw.polygon(surf, C["ink_dark"], roof, 2)
+    _lbl(surf, "落日阁", 22, (232, 190, 96), (gx, gy - 45), "center", "brush")
+
+    for w in layout.walls:
+        _paint_wall_rect(surf, pygame.Rect(int(w.x + ox), int(w.y + oy), int(w.w), int(w.h)), w.label, "facade")
+    gate = pygame.Rect(gx - 34, gy - 12, 68, 34)
+    pygame.draw.rect(surf, (122, 34, 30), gate, border_radius=3)
+    pygame.draw.line(surf, (210, 160, 70), (gx, gate.y), (gx, gate.bottom), 2)
+    for dx in (-16, 16):
+        pygame.draw.circle(surf, (214, 168, 74), (gx + dx, gate.centery), 3)
+    pygame.draw.rect(surf, C["ink_dark"], gate, 2, border_radius=3)
+    # Stepping stones leading south toward courtyard center
+    for k in range(10):
+        pygame.draw.ellipse(surf, (172, 166, 154), (gx + (k % 2) * 10 - 19, gy + 36 + k * 30, 32, 18))
+
+
+def _paint_hall_world(surf: pygame.Surface, layout: FloorLayout, rect: pygame.Rect, ox: int, oy: int) -> None:
+    _shadow(surf, rect.inflate(24, 24), (8, 12), 110)
+    _paint_planks(surf, rect, (188, 150, 108), (128, 92, 60), 7, 26)
+    carpet = pygame.Rect(rect.centerx - 54, rect.y + 8, 108, rect.h - 16)
+    s = pygame.Surface(carpet.size, pygame.SRCALPHA)
+    s.fill((96, 34, 34, 68))
+    surf.blit(s, carpet)
+    pygame.draw.rect(surf, (150, 70, 60), carpet, 2)
+    _paint_beam_border(surf, rect, 14)
+    door = pygame.Rect(int(480 + ox) - 46, rect.bottom + 2, 92, 16)
+    pygame.draw.rect(surf, (120, 34, 30), door, border_radius=3)
+    pygame.draw.rect(surf, (214, 168, 74), door, 2, border_radius=3)
+    for w in layout.walls:
+        _paint_wall_rect(surf, pygame.Rect(int(w.x + ox), int(w.y + oy), int(w.w), int(w.h)), w.label, "screen" if "屏风" in w.label else "lattice")
+    for k in range(4):
+        sx = rect.x + 120 + k * 260
+        pygame.draw.rect(surf, (236, 226, 200), (sx, rect.y - 26, 26, 34))
+        pygame.draw.rect(surf, C["ink_dark"], (sx, rect.y - 26, 26, 34), 1)
+        pygame.draw.line(surf, C["ink_mid"], (sx + 6, rect.y - 16), (sx + 19, rect.y - 4), 2)
+
+
+def _paint_gallery_world(surf: pygame.Surface, layout: FloorLayout, rect: pygame.Rect, ox: int, oy: int) -> None:
+    _shadow(surf, rect.inflate(24, 24), (8, 12), 110)
+    _paint_tiles(surf, rect, (218, 212, 198), (206, 199, 184), (160, 150, 132), 44)
+    pygame.draw.rect(surf, (150, 122, 84), rect.inflate(-24, -24), 3)
+    _paint_beam_border(surf, rect, 14, (92, 58, 42))
+    win = pygame.Rect(int(480 + ox) - 48, rect.bottom + 1, 96, 15)
+    pygame.draw.rect(surf, (178, 204, 214), win)
+    for k in range(win.x + 12, win.right, 12):
+        pygame.draw.line(surf, (92, 58, 42), (k, win.y), (k, win.bottom), 2)
+    pygame.draw.rect(surf, (92, 58, 42), win, 2)
+    for w in layout.walls:
+        _paint_wall_rect(surf, pygame.Rect(int(w.x + ox), int(w.y + oy), int(w.w), int(w.h)), w.label, "table")
+    for k in range(6):
+        pygame.draw.rect(surf, (120, 88, 60), (rect.x + 90 + k * 145, rect.y - 24, 88, 22), border_radius=3)
+        pygame.draw.rect(surf, (74, 50, 32), (rect.x + 90 + k * 145, rect.y - 24, 88, 22), 2, border_radius=3)
+        pygame.draw.circle(surf, (214, 168, 74), (rect.x + 134 + k * 145, rect.y - 13), 5, 1)
+
+
+def _paint_corridor_world(surf: pygame.Surface, layout: FloorLayout, rect: pygame.Rect, ox: int, oy: int) -> None:
+    mist = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+    mist.fill((214, 228, 224, 90))
+    surf.blit(mist, (0, 0))
+    _clouds(surf, pygame.Rect(40, 40, surf.get_width() - 80, surf.get_height() - 80), 10, 17, 105)
+    _shadow(surf, rect.inflate(24, 24), (8, 12), 110)
+    _paint_tiles(surf, rect, (206, 218, 214), (192, 206, 202), (128, 152, 146), 46)
+    # Long axial ink carpet echoing the corridor lane
+    lane = pygame.Rect(rect.x + 28, rect.centery - 40, rect.w - 56, 80)
+    s = pygame.Surface(lane.size, pygame.SRCALPHA)
+    s.fill((54, 98, 92, 46))
+    surf.blit(s, lane)
+    pygame.draw.rect(surf, (74, 124, 114), lane, 2)
+    _paint_beam_border(surf, rect, 14, (64, 84, 78))
+    # Bridge balusters along top and bottom rails
+    for px in range(rect.x, rect.right + 1, 60):
+        for py_ in (rect.y - 7, rect.bottom + 7):
+            pygame.draw.circle(surf, (226, 232, 228), (px, py_), 5)
+            pygame.draw.circle(surf, (64, 84, 78), (px, py_), 5, 1)
+    for w in layout.walls:
+        _paint_wall_rect(surf, pygame.Rect(int(w.x + ox), int(w.y + oy), int(w.w), int(w.h)), w.label, "screen")
+
+
+def _paint_yard_world(surf: pygame.Surface, layout: FloorLayout, rect: pygame.Rect, ox: int, oy: int) -> None:
+    _shadow(surf, rect.inflate(24, 24), (10, 14), 120)
+    _paint_tiles(surf, rect, (222, 210, 194), (210, 196, 178), (158, 142, 122), 54)
+    # Grand martial duel ring inscribed inside the courtyard yard
+    cx, cy = rect.center
+    pygame.draw.circle(surf, (158, 134, 108), (cx, cy), 255, 3)
+    pygame.draw.circle(surf, (158, 134, 108), (cx, cy), 120, 2)
+    for k in range(8):
+        a = TAU * k / 8
+        pygame.draw.line(surf, (158, 134, 108), pol(cx, cy, a, 120), pol(cx, cy, a, 255), 1)
+    _paint_beam_border(surf, rect, 14, (108, 86, 66))
+    for w in layout.walls:
+        _paint_wall_rect(surf, pygame.Rect(int(w.x + ox), int(w.y + oy), int(w.w), int(w.h)), w.label, "parapet")
+
+
+def _paint_terrace_world(surf: pygame.Surface, layout: FloorLayout, rect: pygame.Rect, ox: int, oy: int) -> None:
+    mist = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+    for y in range(0, surf.get_height(), 2):
+        t = y / max(1, surf.get_height())
+        col = mix((202, 218, 236), (242, 245, 249), t)
+        pygame.draw.line(mist, (*col, 175), (0, y), (surf.get_width(), y), 2)
+    surf.blit(mist, (0, 0))
+    _clouds(surf, pygame.Rect(40, 40, surf.get_width() - 80, surf.get_height() - 80), 16, 5, 120)
+    _shadow(surf, rect.inflate(20, 20), (10, 16), 130)
+    _paint_tiles(surf, rect, (204, 204, 200), (192, 192, 188), (150, 150, 146), 54)
+    pygame.draw.rect(surf, (226, 226, 222), rect.inflate(20, 20), 10, border_radius=4)
+    pygame.draw.rect(surf, (120, 120, 118), rect.inflate(30, 30), 2, border_radius=4)
+    for px in range(rect.x - 4, rect.right + 8, 54):
+        for py_ in (rect.y - 10, rect.bottom + 10):
+            pygame.draw.circle(surf, (240, 240, 236), (px, py_), 6)
+            pygame.draw.circle(surf, (120, 120, 118), (px, py_), 6, 1)
+    ex0 = int(480 + ox)
+    for k in range(7):
+        ex = ex0 - 3 * 26 + k * 26
+        pygame.draw.arc(surf, (60, 60, 66), (ex - 14, rect.bottom + 8, 28, 24), math.pi, TAU, 5)
+    pygame.draw.line(surf, (60, 60, 66), (ex0 - 96, rect.bottom + 20), (ex0 + 96, rect.bottom + 20), 3)
+    _clouds(surf, pygame.Rect(0, rect.bottom - 10, surf.get_width(), 140), 5, 9, 145)
+
+
+def _get_floor_canvas(floor: int) -> _FloorWorldCanvas:
+    fl = int(floor) if int(floor) in FLOOR_LAYOUTS else 0
+    cv = _floor_canvas_cache.get(fl)
+    if cv is None:
+        cv = _build_floor_canvas(fl)
+        _floor_canvas_cache[fl] = cv
+    return cv
+
+
+def get_floor_background(floor: int) -> pygame.Surface:
+    """Return a centered 1280x720 preview surface (arena slice + right panel) for a floor."""
+    cv = _get_floor_canvas(floor)
+    out = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT))
+    sx = max(0, (cv.surface.get_width() - ARENA_WIDTH) // 2)
+    sy = max(0, (cv.surface.get_height() - ARENA_HEIGHT) // 2)
+    out.blit(cv.surface, (0, 0), (sx, sy, ARENA_WIDTH, ARENA_HEIGHT))
+    out.blit(_get_panel_bg(), (ARENA_WIDTH, 0))
+    return out
+
+
+def get_background() -> pygame.Surface:
+    bg = _bg_cache.get("bg")
+    if bg is None:
+        bg = get_floor_background(0)
+        _bg_cache["bg"] = bg
+    return bg
+
+
 # ---------------------------------------------------------------------------
-# VFX primitives
+# VFX primitives (stored strictly in world coordinates!)
 # ---------------------------------------------------------------------------
 class Particle:
     __slots__ = ("x", "y", "vx", "vy", "life", "max_life", "size", "color", "kind", "drag", "grav")
@@ -802,11 +893,27 @@ class Prop:
         self.life = self.max_life = life
 
 
+def _shift_fighter(f: FighterSnapshot, cx: float, cy: float) -> FighterSnapshot:
+    g = f.grapple
+    sg = GrappleSnapshot(
+        active=g.active,
+        kind=g.kind,
+        start_x=g.start_x - cx,
+        start_y=g.start_y - cy,
+        tip_x=g.tip_x - cx,
+        tip_y=g.tip_y - cy,
+        pillar_idx=g.pillar_idx,
+    ) if g.active else g
+    return dataclasses.replace(f, x=f.x - cx, y=f.y - cy, grapple=sg)
+
+
 # ---------------------------------------------------------------------------
 # Renderer
 # ---------------------------------------------------------------------------
 SPR = 200  # fighter sprite size
 SPC = SPR // 2
+MINIMAP_W = 136
+MINIMAP_H = 100
 
 
 class InkRenderer:
@@ -819,15 +926,38 @@ class InkRenderer:
             pygame.font.init()
         self.screen: pygame.Surface = screen if screen is not None else pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT))
         self.bg = get_background()
+        self._panel_bg = _get_panel_bg()
         self.world = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT))
         self.under = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
         self.over = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
-        self._pillar_sprites: Dict[int, pygame.Surface] = {}
+        # Reused per-frame temporary SRCALPHA buffers (reduces GC/alloc jitter on CPU)
+        self._sprite_surf = pygame.Surface((SPR, SPR), pygame.SRCALPHA)
+        self._prop_surf = pygame.Surface((120, 120), pygame.SRCALPHA)
+        self._flash_surf = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
+        self._hud_plate_surf = pygame.Surface((316, 108), pygame.SRCALPHA)
+        pygame.draw.rect(self._hud_plate_surf, (*C["paper_card"], 184), self._hud_plate_surf.get_rect(), border_radius=4)
+        pygame.draw.rect(self._hud_plate_surf, (*C["ink_light"], 175), self._hud_plate_surf.get_rect(), 1, border_radius=4)
+        self._dim_match_surf = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
+        self._dim_match_surf.fill((30, 26, 22, 74))
+        self._dim_round_surf = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
+        self._dim_round_surf.fill((30, 26, 22, 34))
+        self._glow_surf = pygame.Surface((72, 72), pygame.SRCALPHA)
+        self._minimap_surf = pygame.Surface((MINIMAP_W, MINIMAP_H), pygame.SRCALPHA)
+
+        self._pillar_sprites: Dict[Tuple[int, str], pygame.Surface] = {}
         self._text_cache: Dict[Tuple, pygame.Surface] = {}
         self._rng = random.Random(1)
         self.frame = 0
         self._last_tick = -1
+        # Smooth follow camera offset (world_x - screen_x)
+        self._cam_x: float = 0.0
+        self._cam_y: float = 0.0
+        self._cam_floor: int = -1
         self._reset_effects()
+
+    def get_camera_offset(self) -> Tuple[float, float]:
+        """Current world-to-viewport camera offset (subtracted from world coordinates)."""
+        return (self._cam_x, self._cam_y)
 
     # ----------------------------------------------------------- effect state
     def _reset_effects(self) -> None:
@@ -843,6 +973,37 @@ class InkRenderer:
         self.hp_trail = [MAX_HP, MAX_HP]
         self.pos_hist: List[Deque[Tuple[float, float, float]]] = [deque(maxlen=10), deque(maxlen=10)]
         self.trail_fade: List[float] = [0.0, 0.0]
+        self._cam_floor = -1
+
+    def _update_camera(self, arena: ArenaSnapshot, cur_floor: int, snap: bool = False) -> None:
+        fx, fy, fw, fh = get_floor_world_rect(cur_floor)
+        floor_cx = fx + fw * 0.5
+        floor_cy = fy + fh * 0.5
+
+        f0, f1 = arena.fighters
+        if f0.floor == f1.floor:
+            target_wx = f0.x * 0.62 + f1.x * 0.38
+            target_wy = f0.y * 0.62 + f1.y * 0.38
+        else:
+            target_wx, target_wy = f0.x, f0.y
+
+        pad_x = 68.0
+        pad_top = 104.0 if cur_floor == 0 else 72.0
+        pad_bot = 68.0
+        min_cam_x = min(fx - pad_x, floor_cx - ARENA_WIDTH * 0.5)
+        max_cam_x = max(fx + fw + pad_x - ARENA_WIDTH, floor_cx - ARENA_WIDTH * 0.5)
+        min_cam_y = min(fy - pad_top, floor_cy - ARENA_HEIGHT * 0.5)
+        max_cam_y = max(fy + fh + pad_bot - ARENA_HEIGHT, floor_cy - ARENA_HEIGHT * 0.5)
+
+        tx = clamp(target_wx - ARENA_WIDTH * 0.5, min_cam_x, max_cam_x)
+        ty = clamp(target_wy - ARENA_HEIGHT * 0.5, min_cam_y, max_cam_y)
+        if snap or self._cam_floor != cur_floor:
+            self._cam_x = tx
+            self._cam_y = ty
+            self._cam_floor = cur_floor
+        else:
+            self._cam_x = lerp(self._cam_x, tx, 0.16)
+            self._cam_y = lerp(self._cam_y, ty, 0.16)
 
     # ----------------------------------------------------------- text helpers
     def text(self, surf: pygame.Surface, s: str, size: int, color, pos, anchor: str = "topleft",
@@ -852,7 +1013,9 @@ class InkRenderer:
         if img is None:
             if len(self._text_cache) > 900:
                 self._text_cache.clear()
-            img = get_font(size, kind, bold).render(s, True, color).convert_alpha()
+            img = get_font(size, kind, bold).render(s, True, color)
+            if pygame.display.get_surface() is not None:
+                img = img.convert_alpha()
             self._text_cache[key] = img
         if alpha < 255:
             img = img.copy()
@@ -888,25 +1051,7 @@ class InkRenderer:
         return r
 
     def wrap(self, s: str, size: int, width: int, kind: str = "ui", max_lines: int = 99) -> List[str]:
-        f = get_font(size, kind)
-        lines: List[str] = []
-        cur = ""
-        for ch in s:
-            if ch == "\n":
-                lines.append(cur)
-                cur = ""
-                continue
-            if f.size(cur + ch)[0] > width and cur:
-                lines.append(cur)
-                cur = ch
-            else:
-                cur += ch
-        if cur:
-            lines.append(cur)
-        if len(lines) > max_lines:
-            lines = lines[:max_lines]
-            lines[-1] = lines[-1][:-1] + "…"
-        return lines
+        return wrap_cjk_text(s, size, width, kind=kind, max_lines=max_lines)
 
     # ----------------------------------------------------------- main entry
     def render(
@@ -918,7 +1063,8 @@ class InkRenderer:
     ) -> pygame.Surface:
         out = screen if screen is not None else self.screen
         self.frame += 1
-        if arena.tick + 5 < self._last_tick:
+        snap_cam = arena.tick + 5 < self._last_tick
+        if snap_cam:
             self._reset_effects()
         self._last_tick = arena.tick
         frozen = arena.hitstop_ticks > 0
@@ -935,108 +1081,128 @@ class InkRenderer:
             self._ambient(arena)
         self._update_fx(frozen)
 
-        # --- arena world layer (active floor camera tracks P1's architectural floor!) ---
         cur_floor = int(arena.fighters[0].floor)
-        floor_bg = get_floor_background(cur_floor)
+        self._update_camera(arena, cur_floor, snap=snap_cam)
+        cx, cy = self._cam_x, self._cam_y
+
+        floor_cv = _get_floor_canvas(cur_floor)
         floor_layout = get_floor_layout(cur_floor)
-        self.world.blit(floor_bg, (0, 0), (0, 0, ARENA_WIDTH, ARENA_HEIGHT))
+        src_rect = pygame.Rect(int(round(cx + floor_cv.ox)), int(round(cy + floor_cv.oy)), ARENA_WIDTH, ARENA_HEIGHT)
+        self.world.fill(C["paper_bg"])
+        self.world.blit(floor_cv.surface, (0, 0), src_rect)
         self.under.fill((0, 0, 0, 0))
         self.over.fill((0, 0, 0, 0))
-        self._draw_decals()
-        self._draw_props(self.world)
-        self._draw_floor_portals(self.world, floor_layout, arena)
-        self._draw_soul_blooms(self.world, arena, cur_floor)
-        for px, py, pr in floor_layout.pillars:
-            spr = self._pillar_sprites.get(int(pr))
-            if spr is None:
-                spr = _make_pillar_sprite(pr)
-                self._pillar_sprites[int(pr)] = spr
-            self.world.blit(spr, (px - spr.get_width() // 2, py - spr.get_height() // 2))
-        for i, f in enumerate(arena.fighters):
-            if f.floor == cur_floor:
-                self._draw_fighter_under(f, i)
-        if telemetry.debug_overlay and arena.fighters[0].floor == arena.fighters[1].floor:
-            self._draw_debug_under(arena, telemetry)
-        if telemetry.grapple_aiming:
-            self._draw_grapple_aim_overlay(self.under, arena, floor_layout, telemetry)
-        self.world.blit(self.under, (0, 0))
-        visible_ids = [i for i in range(2) if arena.fighters[i].floor == cur_floor]
-        for i in sorted(visible_ids, key=lambda k: arena.fighters[k].y):
-            self._draw_fighter_sprite(arena.fighters[i], i)
-        for i in visible_ids:
-            self._draw_fighter_over(arena.fighters[i], i)
-            self._draw_v2_fighter_telegraphs(self.over, arena.fighters[i], i)
-        if cur_floor == 0 and floor_layout.bamboos:
-            if not hasattr(self, "_bamboo_overlay"):
-                self._bamboo_overlay = _make_bamboo_overlay()
-            self.world.blit(self._bamboo_overlay, (0, 0))
-        self._draw_rings()
-        self._draw_particles()
-        if telemetry.debug_overlay and arena.fighters[0].floor == arena.fighters[1].floor:
-            self._draw_debug_over(arena, telemetry)
-        self._draw_slashes()
-        if frozen and self.focus is not None:
-            self._draw_focus_lines(arena)
-        self.world.blit(self.over, (0, 0))
-        self._draw_callouts(self.world)
 
-        # --- compose ---
-        out.blit(floor_bg, (0, 0))
+        self._draw_decals(cx, cy)
+        self._draw_props(self.world, cx, cy)
+        self._draw_floor_portals(self.world, floor_layout, arena, cx, cy)
+        self._draw_soul_blooms(self.world, arena, cur_floor, cx, cy)
+        self._draw_blade_shrines(self.world, arena, cur_floor, cx, cy)
+
+        # Floor-specific pillar sprites (stone / red-lacquer / stone-lion)
+        pkind = floor_layout.pillar_kind
+        for px, py, pr in floor_layout.pillars:
+            key = (int(pr), pkind)
+            spr = self._pillar_sprites.get(key)
+            if spr is None:
+                spr = _make_pillar_sprite(pr, pkind)
+                self._pillar_sprites[key] = spr
+            self.world.blit(spr, (px - cx - spr.get_width() // 2, py - cy - spr.get_height() // 2))
+
+        view_fighters = (_shift_fighter(arena.fighters[0], cx, cy), _shift_fighter(arena.fighters[1], cx, cy))
+        visible_ids = [i for i in range(2) if arena.fighters[i].floor == cur_floor]
+        for i in visible_ids:
+            hide_foe = i == 1 and arena.fighters[1].in_stealth and not telemetry.debug_overlay
+            if not hide_foe:
+                self._draw_fighter_under(view_fighters[i], i, cx, cy)
+
+        if telemetry.debug_overlay and arena.fighters[0].floor == arena.fighters[1].floor:
+            self._draw_debug_under(view_fighters)
+        if telemetry.grapple_aiming:
+            self._draw_grapple_aim_overlay(self.under, view_fighters[0], telemetry, cx, cy)
+        self.world.blit(self.under, (0, 0))
+
+        for i in sorted(visible_ids, key=lambda k: arena.fighters[k].y):
+            self._draw_fighter_sprite(view_fighters[i], i, debug_overlay=telemetry.debug_overlay)
+        for i in visible_ids:
+            hide_foe = i == 1 and arena.fighters[1].in_stealth and not telemetry.debug_overlay
+            if not hide_foe:
+                self._draw_fighter_over(view_fighters[i], i)
+                self._draw_v2_fighter_telegraphs(self.over, view_fighters[i], i, debug_overlay=telemetry.debug_overlay)
+
+        if floor_cv.bamboo_overlay is not None:
+            self.world.blit(floor_cv.bamboo_overlay, (0, 0), src_rect)
+
+        self._draw_rings(cx, cy)
+        self._draw_particles(cx, cy)
+        if telemetry.debug_overlay and arena.fighters[0].floor == arena.fighters[1].floor:
+            self._draw_debug_over(arena, view_fighters, telemetry, cx, cy)
+        self._draw_slashes(cx, cy)
+        if frozen and self.focus is not None:
+            self._draw_focus_lines(arena, cx, cy)
+        self.world.blit(self.over, (0, 0))
+        self._draw_callouts(self.world, cx, cy)
+
+        # --- compose final 1280x720 ---
         ox = oy = 0
         if self.shake > 0.3:
             ox = int(self._rng.uniform(-self.shake, self.shake))
             oy = int(self._rng.uniform(-self.shake, self.shake))
+        if ox or oy:
+            out.fill(C["paper_bg"], pygame.Rect(0, 0, ARENA_WIDTH, ARENA_HEIGHT))
         out.set_clip(pygame.Rect(0, 0, ARENA_WIDTH, ARENA_HEIGHT))
         out.blit(self.world, (ox, oy))
         if self.flash is not None:
             col, a = self.flash
-            fl = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
-            fl.fill((*col, int(a)))
-            out.blit(fl, (0, 0))
+            self._flash_surf.fill((*col, int(a)))
+            out.blit(self._flash_surf, (0, 0))
         out.set_clip(None)
 
+        out.blit(self._panel_bg, (ARENA_WIDTH, 0))
         self._draw_arena_hud(out, arena, telemetry)
+        self._draw_minimap(out, arena, floor_layout, telemetry, cx, cy)
         self._draw_panel(out, arena, telemetry)
         if arena.match_over or arena.round_over:
             self._draw_result_card(out, arena, telemetry)
         return out
 
-    def _draw_floor_portals(self, surf: pygame.Surface, layout: FloorLayout, arena: ArenaSnapshot) -> None:
+    def _draw_floor_portals(self, surf: pygame.Surface, layout: FloorLayout, arena: ArenaSnapshot, cx: float, cy: float) -> None:
         if not arena.multi_floor_enabled:
             return
         opp_floor = arena.fighters[1].floor
         p1_floor = arena.fighters[0].floor
         pulse = 0.5 + 0.5 * math.sin(self.frame * 0.12)
         for p in layout.portals:
+            sx, sy = p.x - cx, p.y - cy
+            if sx < -80 or sx > ARENA_WIDTH + 80 or sy < -80 or sy > ARENA_HEIGHT + 80:
+                continue
             leads_to_opp = (opp_floor != p1_floor) and (
                 p.target_floor == opp_floor
                 or (opp_floor > p1_floor and p.target_floor > p1_floor)
                 or (opp_floor < p1_floor and p.target_floor < p1_floor)
             )
             col = C["red_parry"] if leads_to_opp else C["portal_gold"]
-            ring_s = pygame.Surface((int(p.radius * 2 + 20), int(p.radius * 2 + 20)), pygame.SRCALPHA)
-            rc = (ring_s.get_width() // 2, ring_s.get_height() // 2)
-            pygame.draw.circle(ring_s, (*col, int(42 + 28 * pulse)), rc, int(p.radius))
-            pygame.draw.circle(ring_s, (*col, 210), rc, int(p.radius), 2)
-            surf.blit(ring_s, (p.x - rc[0], p.y - rc[1]))
+            rad = int(p.radius)
+            pygame.draw.circle(self.under, (*col, int(44 + 28 * pulse)), (int(sx), int(sy)), rad)
+            pygame.draw.circle(self.under, (*col, 215), (int(sx), int(sy)), rad, 2)
             tag = f"敌方在此 · {p.label}" if leads_to_opp else p.label
-            self.text_outlined(surf, tag, 12, C["ink_dark"], C["paper_card"], (p.x, p.y - p.radius - 10), "center", "ui")
+            self.text_outlined(surf, tag, 12, C["ink_dark"], C["paper_card"], (sx, sy - rad - 10), "center", "ui")
 
-    def _draw_soul_blooms(self, surf: pygame.Surface, arena: ArenaSnapshot, cur_floor: int) -> None:
+    def _draw_soul_blooms(self, surf: pygame.Surface, arena: ArenaSnapshot, cur_floor: int, cx: float, cy: float) -> None:
         pulse = 0.5 + 0.5 * math.sin(self.frame * 0.14)
         for b in arena.blooms:
             if b.floor != cur_floor:
                 continue
-            bx, by = int(b.x), int(b.y)
+            bx, by = int(b.x - cx), int(b.y - cy)
+            if bx < -48 or bx > ARENA_WIDTH + 48 or by < -48 or by > ARENA_HEIGHT + 48:
+                continue
             if b.active:
-                glow = pygame.Surface((64, 64), pygame.SRCALPHA)
-                pygame.draw.circle(glow, (*C["bloom_jade"], int(55 + 35 * pulse)), (32, 32), int(22 + 4 * pulse))
-                surf.blit(glow, (bx - 32, by - 32))
+                self._glow_surf.fill((0, 0, 0, 0))
+                pygame.draw.circle(self._glow_surf, (*C["bloom_jade"], int(55 + 35 * pulse)), (36, 36), int(22 + 4 * pulse))
+                surf.blit(self._glow_surf, (bx - 36, by - 36))
                 for k in range(6):
                     a = self.frame * 0.03 + k * math.pi / 3.0
-                    px = bx + int(math.cos(a) * 10)
-                    py = by + int(math.sin(a) * 10)
-                    pygame.draw.circle(surf, C["bloom_jade"], (px, py), 6)
+                    pygame.draw.circle(surf, C["bloom_jade"], (bx + int(math.cos(a) * 10), by + int(math.sin(a) * 10)), 6)
                 pygame.draw.circle(surf, C["blue_tier2"], (bx, by), 5)
                 pygame.draw.circle(surf, C["ink_dark"], (bx, by), 15, 1)
                 self.text_outlined(surf, "返魂花", 11, C["bloom_jade"], C["paper_card"], (bx, by + 22), "center", "ui")
@@ -1045,37 +1211,61 @@ class InkRenderer:
                 pygame.draw.circle(surf, C["ink_light"], (bx, by), 10, 1)
                 self.text(surf, f"{secs}s", 11, C["ink_mid"], (bx, by + 16), "center", "ui")
 
+    def _draw_blade_shrines(self, surf: pygame.Surface, arena: ArenaSnapshot, cur_floor: int, cx: float, cy: float) -> None:
+        pulse = 0.5 + 0.5 * math.sin(self.frame * 0.11)
+        for sh in arena.shrines:
+            if sh.floor != cur_floor:
+                continue
+            sx, sy = int(sh.x - cx), int(sh.y - cy)
+            if sx < -56 or sx > ARENA_WIDTH + 56 or sy < -56 or sy > ARENA_HEIGHT + 56:
+                continue
+            if sh.active:
+                self._glow_surf.fill((0, 0, 0, 0))
+                pygame.draw.circle(self._glow_surf, (*C["ochre_gold"], int(52 + 34 * pulse)), (36, 36), int(24 + 5 * pulse))
+                surf.blit(self._glow_surf, (sx - 36, sy - 36))
+                # Diamond stele altar
+                pts = [(sx, sy - 18), (sx + 13, sy), (sx, sy + 16), (sx - 13, sy)]
+                pygame.draw.polygon(surf, C["paper_card"], pts)
+                pygame.draw.polygon(surf, C["ochre_gold"], pts, 2)
+                pygame.draw.line(surf, C["vermilion"], (sx, sy - 10), (sx, sy + 8), 2)
+                pygame.draw.circle(surf, C["blue_tier2"], (sx, sy - 2), 3)
+                self.text_outlined(surf, "剑意碑", 11, C["ochre_gold"], C["paper_card"], (sx, sy + 24), "center", "ui")
+            else:
+                secs = max(1, math.ceil(sh.respawn_ticks / TICK_RATE))
+                rad = int(BLADE_SHRINE_RADIUS * 0.5)
+                pygame.draw.polygon(surf, C["ink_light"], [(sx, sy - rad), (sx + rad, sy), (sx, sy + rad), (sx - rad, sy)], 1)
+                self.text(surf, f"{secs}s", 11, C["ink_mid"], (sx, sy + 18), "center", "ui")
+
     def _draw_grapple_aim_overlay(
-        self, surf: pygame.Surface, arena: ArenaSnapshot, layout: FloorLayout, tel: TelemetrySnapshot
+        self, surf: pygame.Surface, me: FighterSnapshot, tel: TelemetrySnapshot, cx: float, cy: float
     ) -> None:
-        from blade_mind.core.config import GRAPPLE_MAX_RANGE
-        me = arena.fighters[0]
-        mx, my = tel.grapple_aim_pos
+        mx = tel.grapple_aim_pos[0] - cx
+        my = tel.grapple_aim_pos[1] - cy
         r = int(GRAPPLE_MAX_RANGE)
-        # 360px translucent maximum grapple range circle
-        pygame.draw.circle(surf, (*C["grapple_cyan"], 24), (int(me.x), int(me.y)), r)
+        pygame.draw.circle(surf, (*C["grapple_cyan"], 22), (int(me.x), int(me.y)), r)
         pygame.draw.circle(surf, (*C["grapple_cyan"], 175), (int(me.x), int(me.y)), r, 2)
         dist = math.hypot(mx - me.x, my - me.y)
-        in_range = dist <= GRAPPLE_MAX_RANGE and mx < ARENA_WIDTH
+        in_range = dist <= GRAPPLE_MAX_RANGE + GRAPPLE_CLICK_SLACK and 0 <= mx < ARENA_WIDTH
         line_col = (*C["grapple_cyan"], 220) if in_range else (*C["ink_light"], 160)
-        # Dashed laser sight
         steps = max(4, int(min(dist, GRAPPLE_MAX_RANGE + 140) / 14))
         for k in range(0, steps, 2):
             t0, t1 = k / steps, min(1.0, (k + 1) / steps)
             p0 = (me.x + (mx - me.x) * t0, me.y + (my - me.y) * t0)
             p1 = (me.x + (mx - me.x) * t1, me.y + (my - me.y) * t1)
             pygame.draw.line(surf, line_col, p0, p1, 3 if in_range else 2)
-        # Highlight hovered lock target
-        cx, cy = int(mx), int(my)
+        tx, ty = int(clamp(mx, 8, ARENA_WIDTH - 8)), int(clamp(my, 8, ARENA_HEIGHT - 8))
         rc = C["grapple_cyan"] if in_range else C["ink_mid"]
-        pygame.draw.circle(surf, (*rc, 230), (cx, cy), 14, 2)
-        pygame.draw.line(surf, (*rc, 230), (cx - 20, cy), (cx + 20, cy), 2)
-        pygame.draw.line(surf, (*rc, 230), (cx, cy - 20), (cx, cy + 20), 2)
-        tip = f"可勾 ({int(dist)}px) · 左键发射 / 右键取消" if in_range else f"超出飞索长度 ({int(dist)}/{r}px)"
-        self.text_outlined(surf, tip, 13, rc, C["paper_card"], (cx, max(24, cy - 26)), "center", "ui")
+        pygame.draw.circle(surf, (*rc, 230), (tx, ty), 14, 2)
+        pygame.draw.line(surf, (*rc, 230), (tx - 20, ty), (tx + 20, ty), 2)
+        pygame.draw.line(surf, (*rc, 230), (tx, ty - 20), (tx, ty + 20), 2)
+        tip = f"可勾 ({int(dist)}px) · 左键发射 / 右键取消" if in_range else f"超出飞索 ({int(dist)}/{r}px)"
+        tip_x = clamp(tx, 128, ARENA_WIDTH - 128)
+        tip_y = clamp(ty - 28, 122, ARENA_HEIGHT - 48)
+        self.text_outlined(surf, tip, 13, rc, C["paper_card"], (tip_x, tip_y), "center", "ui")
 
-    def _draw_v2_fighter_telegraphs(self, surf: pygame.Surface, f: FighterSnapshot, idx: int) -> None:
-        # 1. Clear Blue Armor / Gold Tier-2 expanding progress ring during CHARGING
+    def _draw_v2_fighter_telegraphs(
+        self, surf: pygame.Surface, f: FighterSnapshot, idx: int, debug_overlay: bool = False
+    ) -> None:
         if f.state == FighterState.CHARGING:
             p1 = min(1.0, f.charge_ticks / max(1, CHARGE_TIER1_TICKS))
             p2 = max(0.0, min(1.0, (f.charge_ticks - CHARGE_TIER1_TICKS) / max(1, CHARGE_TIER2_TICKS - CHARGE_TIER1_TICKS)))
@@ -1084,7 +1274,7 @@ class InkRenderer:
             pygame.draw.circle(surf, (*col, 55), (int(f.x), int(f.y)), rad)
             pygame.draw.arc(
                 surf, (*col, 240), (int(f.x) - rad, int(f.y) - rad, rad * 2, rad * 2),
-                -math.pi / 2, -math.pi / 2 + TAU * (p2 if f.charge_tier >= 1 else p1), 4
+                -math.pi / 2, -math.pi / 2 + TAU * (p2 if f.charge_tier >= 1 else p1), 4,
             )
             if f.blue_armor:
                 lbl = "蓝霸体 2.0!" if f.charge_tier >= 2 else ("蓝霸体 1.0!" if f.charge_tier >= 1 else "真·蓝霸体")
@@ -1092,33 +1282,32 @@ class InkRenderer:
         elif f.state == FighterState.WHITE_3:
             self.text_outlined(surf, "蓝三段!", 13, C["blue_focus"], C["paper_card"], (f.x, f.y - 50), "center", "ui")
 
-        # 2. Flashing Execution prompt over Disarmed or Aegis-Broken foe
         if f.state in (FighterState.DISARMED, FighterState.AEGIS_BROKEN):
             pulse = (self.frame // 8) % 2 == 0
             msg = "[左键] 破罡处决!" if f.state == FighterState.AEGIS_BROKEN else "[左键] 振刀处决!"
             col = C["red_parry"] if pulse else C["awaken_flame"]
             self.text_outlined(surf, msg, 16, col, C["paper_card"], (f.x, f.y - 52), "center", "brush")
 
-        # 3. Healing pill circular progress ring
         if f.state == FighterState.HEALING:
             rad = 34
             pygame.draw.circle(surf, (*C["heal_jade"], 45), (int(f.x), int(f.y)), rad)
             pygame.draw.arc(
                 surf, (*C["heal_jade"], 240), (int(f.x) - rad, int(f.y) - rad, rad * 2, rad * 2),
-                -math.pi / 2, -math.pi / 2 + TAU * clamp(f.heal_progress), 4
+                -math.pi / 2, -math.pi / 2 + TAU * clamp(f.heal_progress), 4,
             )
             self.text_outlined(surf, "凝血回春…", 13, C["heal_jade"], C["paper_card"], (f.x, f.y - 50), "center", "ui")
 
-        # 4. Stealth bamboo badge
-        if f.in_stealth:
+        if f.in_stealth and (idx == 0 or debug_overlay):
             self.text_outlined(surf, "隐匿中", 12, C["bamboo_rim"], C["paper_card"], (f.x, f.y + 34), "center", "ui")
+        elif f.shrine_ticks > 0:
+            self.text_outlined(surf, f"剑意 {f.shrine_ticks // TICK_RATE + 1}s", 11, C["ochre_gold"], C["paper_card"], (f.x, f.y + 34), "center", "ui")
 
     draw = render
 
     def save(self, path: str, surface: Optional[pygame.Surface] = None) -> None:
         pygame.image.save(surface if surface is not None else self.screen, path)
 
-    # ----------------------------------------------------------- event -> VFX
+    # ----------------------------------------------------------- event -> VFX (world coords)
     def _fpos(self, arena: ArenaSnapshot, idx: int) -> Point:
         if 0 <= idx < 2:
             return (arena.fighters[idx].x, arena.fighters[idx].y)
@@ -1136,8 +1325,7 @@ class InkRenderer:
         for _ in range(n):
             a = ang + r.uniform(-spread, spread)
             v = r.uniform(*speed)
-            p = Particle(x, y, math.cos(a) * v, math.sin(a) * v, r.randint(*life), r.uniform(*size), color, "ink", 0.88)
-            self.particles.append(p)
+            self.particles.append(Particle(x, y, math.cos(a) * v, math.sin(a) * v, r.randint(*life), r.uniform(*size), color, "ink", 0.88))
         for _ in range(max(2, n // 4)):
             a = ang + r.uniform(-spread, spread)
             d = r.uniform(10, 60)
@@ -1158,14 +1346,8 @@ class InkRenderer:
         self.rings.append(Ring(x, y, r0, r1, life, color, width, fill))
 
     def _call(self, text, x, y, color, size, outline=None, life=62) -> None:
-        x = clamp(x, 80, ARENA_WIDTH - 80)
-        y = clamp(y, 70, ARENA_HEIGHT - 40)
-        for c in self.callouts:
-            if abs(c.x - x) < 90 and abs(c.y - y) < 40:
-                y -= 38
-        # Re-clamp after stacking so big pop-in text never clips off the top.
-        y = clamp(y, 110, ARENA_HEIGHT - 40)
-        self.callouts.append(Callout(text, x, y - 30, color, size, life, outline))
+        # Store in world coordinates; screen-space collision avoidance & clamping happen in _draw_callouts
+        self.callouts.append(Callout(text, x, y - 28, color, size, life, outline))
 
     def _on_event(self, ev: CombatEvent, arena: ArenaSnapshot) -> None:
         et = ev.event_type
@@ -1179,7 +1361,7 @@ class InkRenderer:
             x, y = self._evpos(ev, arena)
             self._sparks(x, y, 30, [C["blue_tier2"], (255, 236, 160), (255, 255, 255)])
             self._ring(x, y, 8, 80, 16, C["blue_tier2"], 4)
-            self._call("打铁!", x, y - 30, C["blue_tier2"], 50, C["ink_dark"])
+            self._call("打铁!", x, y - 30, C["blue_tier2"], 48, C["ink_dark"])
             self.shake = max(self.shake, 5.0)
             self.focus = (x, y, C["blue_tier2"])
         elif et == EventType.CHARGE_START:
@@ -1203,7 +1385,7 @@ class InkRenderer:
             a = math.atan2(y - ay, x - ax)
             self._splat(x, y, a, 20, C["blue_focus"], (3, 10))
             self._splat(x, y, a, 12, C["ink_dark"], (2, 8))
-            self._call("重斩!", x, y - 38, C["blue_focus"], 52, C["paper_card"])
+            self._call("重斩!", x, y - 38, C["blue_focus"], 50, C["paper_card"])
             self.shake = max(self.shake, 7.0)
         elif et == EventType.BLUE_ARMOR_ABSORB:
             x, y = self._evpos(ev, arena, True)
@@ -1218,7 +1400,7 @@ class InkRenderer:
             self._ring(x, y, 4, 120, 20, (255, 232, 200), 4)
             self._sparks(x, y, 34, [C["red_parry"], C["blue_tier2"], (255, 255, 255)], (4, 13))
             self._splat(x, y, self._rng.uniform(0, TAU), 18, C["red_parry"], (2, 9), spread=math.pi)
-            self._call("振刀!", x, y - 44, C["red_parry"], 68, C["paper_card"], 76)
+            self._call("振刀!", x, y - 44, C["red_parry"], 64, C["paper_card"], 76)
             self.shake = max(self.shake, 12.0)
             self.flash = (C["red_parry"], 95.0)
             self.focus = (x, y, C["red_parry"])
@@ -1237,7 +1419,7 @@ class InkRenderer:
             self._splat(x, y, 0, 30, C["red_parry"], (3, 12), spread=math.pi)
             self._splat(x, y, 0, 24, C["ink_dark"], (2, 10), spread=math.pi)
             self._ring(x, y, 10, 150, 22, C["ink_dark"], 6)
-            self._call("处决!", x, y - 50, C["red_parry"], 78, C["paper_card"], 84)
+            self._call("处决!", x, y - 50, C["red_parry"], 72, C["paper_card"], 84)
             self.shake = max(self.shake, 14.0)
             self.flash = ((255, 252, 245), 130.0)
             self.focus = (x, y, C["ink_dark"])
@@ -1248,11 +1430,11 @@ class InkRenderer:
             x, y = self._fpos(arena, actor)
             self._ring(x, y, 12, 70, 16, C["dodge_gold"], 5)
             self._sparks(x, y, 14, [C["dodge_gold"], (255, 214, 120)], (2, 8))
-            self._call("蓄转闪!", x, y - 52, C["dodge_gold"], 46, C["ink_dark"], 60)
+            self._call("蓄转闪!", x, y - 52, C["dodge_gold"], 44, C["ink_dark"], 60)
         elif et == EventType.FEINT_BAIT_SUCCESS:
             x, y = self._fpos(arena, actor)
             self._ring(x, y, 12, 110, 22, C["dodge_gold"], 6)
-            self._call("骗振成功!", x, y - 64, C["dodge_gold"], 54, C["red_parry"], 76)
+            self._call("骗振成功!", x, y - 64, C["dodge_gold"], 50, C["red_parry"], 76)
             self.shake = max(self.shake, 4.0)
         elif et == EventType.GRAPPLE_LAUNCH:
             x, y = self._fpos(arena, actor)
@@ -1261,7 +1443,7 @@ class InkRenderer:
             x, y = self._evpos(ev, arena, True)
             self._sparks(x, y, 18, [C["grapple_cyan"], (150, 230, 220)], (3, 9))
             self._ring(x, y, 8, 66, 14, C["grapple_cyan"], 4)
-            self._call("飞索!", x, y - 40, C["grapple_cyan"], 44, C["paper_card"])
+            self._call("飞索!", x, y - 40, C["grapple_cyan"], 42, C["paper_card"])
             self.shake = max(self.shake, 4.0)
         elif et == EventType.GRAPPLE_HIT_PILLAR:
             x, y = self._evpos(ev, arena)
@@ -1271,7 +1453,7 @@ class InkRenderer:
                 self.particles.append(Particle(x, y, math.cos(a) * v, math.sin(a) * v, 28,
                                                self._rng.uniform(2, 4.5), C["pillar_fill"], "ink", 0.9))
             self._ring(x, y, 6, 50, 12, C["grapple_cyan"], 4)
-            self._call("借力!", x, y - 38, C["grapple_cyan"], 38, C["paper_card"], 50)
+            self._call("借力!", x, y - 38, C["grapple_cyan"], 36, C["paper_card"], 50)
         elif et == EventType.GRAPPLE_MISS:
             x, y = self._fpos(arena, actor)
             self._call("落空", x, y - 36, C["ink_mid"], 24, life=34)
@@ -1280,7 +1462,7 @@ class InkRenderer:
             self._ring(x, y, 12, BREAK_RADIUS, 18, C["awaken_flame"], 8, 36)
             self._ring(x, y, 6, BREAK_RADIUS * 0.7, 14, (255, 244, 220), 4)
             self._sparks(x, y, 28, [C["awaken_flame"], C["blue_tier2"], (255, 255, 255)], (4, 11))
-            self._call("拆火!", x, y - 56, C["awaken_flame"], 56, C["paper_card"], 66)
+            self._call("拆火!", x, y - 56, C["awaken_flame"], 52, C["paper_card"], 66)
             self.shake = max(self.shake, 6.0)
         elif et == EventType.ULTIMATE_V_TRIGGER:
             x, y = self._fpos(arena, actor)
@@ -1293,14 +1475,55 @@ class InkRenderer:
                                                self._rng.randint(26, 56), self._rng.uniform(3, 7),
                                                self._rng.choice((C["awaken_flame"], C["blue_tier2"], (255, 120, 40))),
                                                "flame", 0.93))
-            self._call("奥义觉醒!", x, y - 70, C["awaken_flame"], 64, C["paper_card"], 88)
+            self._call("奥义觉醒!", x, y - 70, C["awaken_flame"], 60, C["paper_card"], 88)
             self.shake = max(self.shake, 9.0)
             self.flash = (C["awaken_flame"], 85.0)
+        elif et == EventType.AEGIS_BROKEN:
+            x, y = self._evpos(ev, arena, True)
+            self._ring(x, y, 14, 155, 24, C["aegis_silver"], 8, 38)
+            self._sparks(x, y, 36, [C["aegis_silver"], C["blue_tier2"], (255, 255, 255)], (4, 12))
+            self._call("破罡!", x, y - 54, C["aegis_rim"], 62, C["paper_card"], 78)
+            self.shake = max(self.shake, 10.0)
+            self.flash = (C["aegis_silver"], 85.0)
+        elif et == EventType.HEAL_START:
+            x, y = self._fpos(arena, actor)
+            self._ring(x, y, 48, 22, 16, C["heal_jade"], 3)
+        elif et == EventType.HEAL_COMPLETE:
+            x, y = self._fpos(arena, actor)
+            self._ring(x, y, 12, 82, 20, C["heal_jade"], 5, 28)
+            for _ in range(18):
+                a = self._rng.uniform(0, TAU)
+                self.particles.append(Particle(x + math.cos(a) * 18, y + math.sin(a) * 12,
+                                               self._rng.uniform(-0.8, 0.8), self._rng.uniform(-3.6, -1.2),
+                                               self._rng.randint(22, 40), self._rng.uniform(2.5, 4.5), C["heal_jade"], "mote", 0.96))
+            amt = int(round(ev.value)) if ev.value > 0 else 320
+            self._call(f"+{amt}", x, y - 48, C["heal_jade"], 38, C["paper_card"], 56)
+        elif et == EventType.HEAL_INTERRUPTED:
+            x, y = self._fpos(arena, actor)
+            self._call("回春打断", x, y - 44, C["ink_mid"], 26, life=40)
+        elif et == EventType.FLOOR_CHANGE:
+            x, y = self._evpos(ev, arena)
+            self._ring(x, y, 8, 96, 18, C["portal_gold"], 5, 28)
+            if actor == 0:
+                short = get_floor_layout(arena.fighters[0].floor).name_cn
+                self._call(short, x, y - 48, C["portal_gold"], 30, C["ink_dark"], 52)
+        elif et == EventType.SOUL_BLOOM_PICKUP:
+            x, y = self._evpos(ev, arena)
+            self._ring(x, y, 10, 76, 18, C["bloom_jade"], 4, 30)
+            self._sparks(x, y, 18, [C["bloom_jade"], C["blue_tier2"]], (2, 7))
+            amt = int(round(ev.value)) if ev.value > 0 else 150
+            self._call(f"返魂 +{amt}", x, y - 44, C["bloom_jade"], 32, C["paper_card"], 54)
+        elif et == EventType.SHRINE_PICKUP:
+            x, y = self._evpos(ev, arena)
+            self._ring(x, y, 10, 96, 22, C["ochre_gold"], 6, 36)
+            self._ring(x, y, 4, 58, 16, C["blue_tier2"], 3)
+            self._sparks(x, y, 22, [C["ochre_gold"], C["blue_tier2"], (255, 248, 220)], (2.5, 8.5))
+            self._call("剑意加持!", x, y - 48, C["ochre_gold"], 40, C["ink_dark"], 62)
 
     # ----------------------------------------------------------- ambient VFX / update
     def _ambient(self, arena: ArenaSnapshot) -> None:
         r = self._rng
-        for i, f in enumerate(arena.fighters):
+        for f in arena.fighters:
             if f.awakened_ticks > 0 and self.frame % 2 == 0:
                 a = r.uniform(0, TAU)
                 d = r.uniform(10, 26)
@@ -1308,6 +1531,10 @@ class InkRenderer:
                 self.particles.append(Particle(x, y, math.cos(a) * 0.8 + r.uniform(-0.4, 0.4), math.sin(a) * 0.8 - 0.7,
                                                r.randint(18, 34), r.uniform(2.5, 5.0),
                                                r.choice((C["awaken_flame"], (255, 140, 50), C["blue_tier2"])), "flame", 0.96))
+            elif f.shrine_ticks > 0 and self.frame % 4 == 0:
+                a = r.uniform(0, TAU)
+                x, y = pol(f.x, f.y, a, r.uniform(12, 24))
+                self.particles.append(Particle(x, y, 0.0, -r.uniform(0.8, 1.8), 20, 2.4, C["ochre_gold"], "mote", 0.97))
             if f.state == FighterState.CHARGING and self.frame % 2 == 0:
                 a = r.uniform(0, TAU)
                 x, y = pol(f.x, f.y, a, 62)
@@ -1340,7 +1567,7 @@ class InkRenderer:
             self.slashes = [s for s in self.slashes if s.life > 0]
         for c in self.callouts:
             c.life -= 1 if not frozen else 0.25
-            c.y -= 0.5 if not frozen else 0.1
+            c.y -= 0.45 if not frozen else 0.1
         self.callouts = [c for c in self.callouts if c.life > 0]
         for pr in self.props:
             pr.x += pr.vx * k
@@ -1363,26 +1590,29 @@ class InkRenderer:
             self.focus = None
 
     # ----------------------------------------------------------- world drawing
-    def _draw_decals(self) -> None:
+    def _draw_decals(self, cx: float, cy: float) -> None:
         for d in self.decals:
-            a = int(clamp(d.life / 120.0) * 95)
-            pygame.draw.circle(self.under, (*d.color, a), (int(d.x), int(d.y)), max(1, int(d.size)))
+            sx, sy = int(d.x - cx), int(d.y - cy)
+            if -20 <= sx <= ARENA_WIDTH + 20 and -20 <= sy <= ARENA_HEIGHT + 20:
+                a = int(clamp(d.life / 120.0) * 95)
+                pygame.draw.circle(self.under, (*d.color, a), (sx, sy), max(1, int(d.size)))
 
-    def _draw_props(self, surf: pygame.Surface) -> None:
+    def _draw_props(self, surf: pygame.Surface, cx: float, cy: float) -> None:
+        tmp = self._prop_surf
         for p in self.props:
+            px, py = p.x - cx, p.y - cy
+            if px < -80 or px > ARENA_WIDTH + 80 or py < -80 or py > ARENA_HEIGHT + 80:
+                continue
+            tmp.fill((0, 0, 0, 0))
             fade = clamp(p.life / 40.0)
             a = int(255 * fade)
-            tip = pol(p.x, p.y, p.ang, 40)
-            tail = pol(p.x, p.y, p.ang + math.pi, 40)
-            tmp = pygame.Surface((120, 120), pygame.SRCALPHA)
-            o = (60, 60)
-            t0 = (tail[0] - p.x + 60, tail[1] - p.y + 60)
-            t1 = (tip[0] - p.x + 60, tip[1] - p.y + 60)
-            pygame.draw.line(tmp, (*C["ink_dark"], a), t0, o, 6)
-            pygame.draw.line(tmp, (205, 208, 214, a), o, t1, 5)
-            pygame.draw.line(tmp, (*C["ink_dark"], a), o, t1, 1)
-            pygame.draw.circle(tmp, (190, 150, 60, a), (int(o[0]), int(o[1])), 5)
-            surf.blit(tmp, (p.x - 60, p.y - 60))
+            tip = pol(60, 60, p.ang, 40)
+            tail = pol(60, 60, p.ang + math.pi, 40)
+            pygame.draw.line(tmp, (*C["ink_dark"], a), tail, (60, 60), 6)
+            pygame.draw.line(tmp, (205, 208, 214, a), (60, 60), tip, 5)
+            pygame.draw.line(tmp, (*C["ink_dark"], a), (60, 60), tip, 1)
+            pygame.draw.circle(tmp, (190, 150, 60, a), (60, 60), 5)
+            surf.blit(tmp, (px - 60, py - 60))
 
     def _spec_for(self, f: FighterSnapshot):
         st = f.state
@@ -1401,7 +1631,6 @@ class InkRenderer:
         return None, 1, C["white_blade"]
 
     def _swing(self, f: FighterSnapshot):
-        """Return (blade_angle, a0, spec, side, since_active_ratio) for attacking states."""
         spec, side, col = self._spec_for(f)
         if spec is None:
             return None
@@ -1444,27 +1673,29 @@ class InkRenderer:
         return face + 0.5 + bob, 1.0
 
     # ---- fighter layers
-    def _draw_fighter_under(self, f: FighterSnapshot, idx: int) -> None:
+    def _draw_fighter_under(self, f: FighterSnapshot, idx: int, cx: float, cy: float) -> None:
         u = self.under
         x, y = f.x, f.y
         st = f.state
         face = f.facing
         if st == FighterState.KO:
             return
-        # dodge / iframe afterimages
         if st == FighterState.DODGE or f.iframe_ticks > 0:
             hist = list(self.pos_hist[idx])
-            for k, (hx, hy, hf) in enumerate(hist[:-1]):
+            for k, (hx, hy, _hf) in enumerate(hist[:-1]):
                 t = (k + 1) / len(hist)
-                pygame.draw.circle(u, (*C["dodge_gold"], int(95 * t)), (int(hx), int(hy)), int(18 * (0.6 + 0.4 * t)))
-                pygame.draw.circle(u, (*C["dodge_gold"], int(150 * t)), (int(hx), int(hy)), int(18 * (0.6 + 0.4 * t)), 2)
-        # awakening aura
+                pygame.draw.circle(u, (*C["dodge_gold"], int(95 * t)), (int(hx - cx), int(hy - cy)), int(18 * (0.6 + 0.4 * t)))
+                pygame.draw.circle(u, (*C["dodge_gold"], int(150 * t)), (int(hx - cx), int(hy - cy)), int(18 * (0.6 + 0.4 * t)), 2)
+        if f.shrine_ticks > 0:
+            pulse = 1.0 + 0.06 * math.sin(self.frame * 0.2)
+            r_s = 34 * pulse
+            pygame.draw.circle(u, (*C["ochre_gold"], 34), (int(x), int(y)), int(r_s))
+            dashed_circle(u, (*C["ochre_gold"], 210), (x, y), r_s + 5, 2, 16, self.frame * 0.06)
         if f.awakened_ticks > 0:
             pulse = 1.0 + 0.08 * math.sin(self.frame * 0.3)
             pygame.draw.circle(u, (*C["awaken_flame"], 46), (int(x), int(y)), int(40 * pulse))
             pygame.draw.circle(u, (*C["awaken_flame"], 190), (int(x), int(y)), int(36 * pulse), 3)
             dashed_circle(u, (*C["blue_tier2"], 210), (x, y), 46 * pulse, 2, 24, self.frame * 0.08)
-        # charge ring
         if st == FighterState.CHARGING:
             frac = clamp(f.charge_ticks / CHARGE_TIER2_TICKS)
             base_r = 34 + 6 * math.sin(self.frame * 0.4) * (1 if f.charge_tier else 0.4)
@@ -1485,21 +1716,14 @@ class InkRenderer:
                 pts = arc_pts(x, y, base_r + 10, -math.pi / 2, -math.pi / 2 + TAU * t2, 28)
                 if len(pts) > 1:
                     pygame.draw.lines(u, (*C["blue_tier2"], 215), False, pts, 3)
-        # parry fan
         if st == FighterState.PARRY or f.parry_active or f.parry_recovery:
             half = math.radians(PARRY_ARC_DEG) / 2
-            if f.parry_active:
-                alpha_f, alpha_l = 84, 245
-            elif f.parry_recovery:
-                alpha_f, alpha_l = 22, 90
-            else:
-                alpha_f, alpha_l = 44, 150
+            alpha_f, alpha_l = (84, 245) if f.parry_active else ((22, 90) if f.parry_recovery else (44, 150))
             pts = [(x, y)] + arc_pts(x, y, 56, face - half, face + half, 24)
             pygame.draw.polygon(u, (*C["red_parry"], alpha_f), pts)
             pygame.draw.lines(u, (*C["red_parry"], alpha_l), False, arc_pts(x, y, 56, face - half, face + half, 24), 6 if f.parry_active else 4)
             if f.parry_active:
                 pygame.draw.lines(u, (255, 225, 200, 230), False, arc_pts(x, y, 50, face - half * 0.5, face + half * 0.5, 14), 2)
-        # break / ultimate expanding rings
         if st == FighterState.BREAK_F:
             r = ease_out(f.state_tick / 8.0) * BREAK_RADIUS
             pygame.draw.circle(u, (*C["awaken_flame"], 40), (int(x), int(y)), int(r))
@@ -1508,7 +1732,6 @@ class InkRenderer:
             r = ease_out(f.state_tick / 10.0) * ULT_RADIUS
             pygame.draw.circle(u, (*C["awaken_flame"], 46), (int(x), int(y)), int(r))
             pygame.draw.circle(u, (*C["awaken_flame"], 220), (int(x), int(y)), int(r), 7)
-        # execution target marker
         if st == FighterState.DISARMED:
             pulse = 0.5 + 0.5 * math.sin(self.frame * 0.35)
             pygame.draw.circle(u, (*C["red_parry"], int(70 + 90 * pulse)), (int(x), int(y)), 34, 3)
@@ -1516,13 +1739,15 @@ class InkRenderer:
                 a = k * math.pi / 2 + math.pi / 4
                 pygame.draw.line(u, (*C["red_parry"], 200), pol(x, y, a, 30), pol(x, y, a, 44), 3)
 
-    def _draw_fighter_sprite(self, f: FighterSnapshot, idx: int) -> None:
-        spr = pygame.Surface((SPR, SPR), pygame.SRCALPHA)
+    def _draw_fighter_sprite(self, f: FighterSnapshot, idx: int, debug_overlay: bool = False) -> None:
+        spr = self._sprite_surf
+        spr.fill((0, 0, 0, 0))
         face = f.facing
         st = f.state
         acc = C["p1_accent"] if idx == 0 else C["p2_accent"]
         ink = C["ink_dark"]
         ko = st == FighterState.KO
+        hidden_enemy = idx == 1 and f.in_stealth and not debug_overlay
         if ko:
             acc = mix(acc, (150, 148, 142), 0.7)
         if st == FighterState.HITSTUN and (self.frame // 2) % 2 == 0:
@@ -1531,7 +1756,6 @@ class InkRenderer:
         pygame.draw.ellipse(spr, (0, 0, 0, 58), (cx - 24 + 3, cy - 17 + 7, 48, 34))
 
         speed = math.hypot(f.vx, f.vy)
-        # scarf / hair tail
         back = face + math.pi
         perp = face + math.pi / 2
         for i in range(10):
@@ -1543,7 +1767,6 @@ class InkRenderer:
             py += math.sin(perp) * wave
             rad = max(1.5, 5.4 - i * 0.42)
             pygame.draw.circle(spr, mix(acc, ink, 0.35 + i * 0.05), (int(px), int(py)), int(rad))
-        # shoulders + robe
         sh = []
         for k in range(20):
             a = TAU * k / 20
@@ -1554,11 +1777,9 @@ class InkRenderer:
         pygame.draw.circle(spr, acc, (cx, cy), 18)
         pygame.draw.circle(spr, mix(acc, (255, 255, 255), 0.18), (cx - 3, cy - 3), 11)
         pygame.draw.circle(spr, ink, (cx, cy), 18, 2)
-        # sash across the robe
         s0 = pol(cx, cy, face + 1.9, 17)
         s1 = pol(cx, cy, face - 1.9, 17)
         pygame.draw.line(spr, mix(C["paper_card"], acc, 0.15), s0, s1, 3)
-        # robe pattern: two ink arcs + collar V, drawn in facing space
         robe_col = mix(acc, C["paper_card"], 0.38)
         for rr, a0, a1 in ((14.5, face + 2.25, face + 4.05), (11.0, face + 2.45, face + 3.85)):
             pts = [pol(cx, cy, a0 + (a1 - a0) * k / 10, rr) for k in range(11)]
@@ -1567,7 +1788,6 @@ class InkRenderer:
         c1 = pol(cx, cy, face, 6)
         c2 = pol(cx, cy, face + 0.62, 13)
         pygame.draw.lines(spr, robe_col, False, [c0, c1, c2], 2)
-        # head: player wears a topknot with vermilion tie, enemy a straw hat
         pygame.draw.circle(spr, ink, (cx, cy), 8)
         if idx == 1 and not ko:
             hat = pygame.Rect(cx - 13, cy - 13, 26, 26)
@@ -1584,7 +1804,6 @@ class InkRenderer:
         fx, fy = pol(cx, cy, face, 5.5)
         pygame.draw.circle(spr, mix(C["paper_card"], ink, 0.25), (int(fx), int(fy)), 3)
 
-        # weapon
         ang, show = self._rest_blade(f)
         aura: Optional[Color] = None
         glow_w = 0
@@ -1597,6 +1816,9 @@ class InkRenderer:
             glow_w = 5
         if f.awakened_ticks > 0:
             aura = C["awaken_flame"]
+        elif f.shrine_ticks > 0 and aura is None:
+            aura = C["ochre_gold"]
+            glow_w = 3
         if st == FighterState.DISARMED or ko:
             show = 0.0
         if st == FighterState.PARRY or f.parry_active or f.parry_recovery:
@@ -1616,7 +1838,6 @@ class InkRenderer:
             hx, hy = pol(cx, cy, face + 0.6, 17)
             pygame.draw.line(spr, acc, pol(cx, cy, face - 1.35, 14), (hx, hy), 5)
             pygame.draw.line(spr, acc, pol(cx, cy, face + 1.35, 14), (hx, hy), 5)
-        # state glyphs
         if st == FighterState.DISARMED:
             for k in range(3):
                 a = self.frame * 0.15 + k * TAU / 3
@@ -1627,20 +1848,23 @@ class InkRenderer:
             pygame.draw.line(spr, ink, (cx - 10, cy + 10), (cx + 10, cy - 10), 3)
 
         alpha = 255
-        if f.iframe_ticks > 0 or st == FighterState.DODGE:
+        if hidden_enemy:
+            alpha = 36
+        elif f.iframe_ticks > 0 or st == FighterState.DODGE:
             alpha = 150
+        elif f.in_stealth and idx == 0:
+            alpha = 185
         if ko:
             alpha = 170
-        if alpha < 255:
-            spr.set_alpha(alpha)
+        spr.set_alpha(alpha)
         jitter = (self._rng.uniform(-2.5, 2.5), self._rng.uniform(-2.5, 2.5)) if st == FighterState.HITSTUN else (0, 0)
         self.world.blit(spr, (f.x - SPC + jitter[0], f.y - SPC + jitter[1]))
-        # name tag
-        tag = "你" if idx == 0 else "敌"
-        tcol = C["p1_accent"] if idx == 0 else C["p2_accent"]
-        pygame.draw.circle(self.world, C["paper_card"], (int(f.x), int(f.y - 34)), 9)
-        pygame.draw.circle(self.world, tcol, (int(f.x), int(f.y - 34)), 9, 2)
-        self.text(self.world, tag, 12, tcol, (f.x, f.y - 34), "center", "brush", True)
+        if not hidden_enemy:
+            tag = "你" if idx == 0 else "敌"
+            tcol = C["p1_accent"] if idx == 0 else C["p2_accent"]
+            pygame.draw.circle(self.world, C["paper_card"], (int(f.x), int(f.y - 34)), 9)
+            pygame.draw.circle(self.world, tcol, (int(f.x), int(f.y - 34)), 9, 2)
+            self.text(self.world, tag, 12, tcol, (f.x, f.y - 34), "center", "brush", True)
 
     def _blade(self, spr: pygame.Surface, p0: Point, p1: Point, aura: Optional[Color], glow_w: int) -> None:
         dx, dy = p1[0] - p0[0], p1[1] - p0[1]
@@ -1664,29 +1888,25 @@ class InkRenderer:
         sw = self._swing(f)
         if sw is not None:
             ang, a0, spec, side, col, prog = sw
-            if prog >= 0.0 and (prog < 0.55):
+            if prog >= 0.0 and prog < 0.55:
                 fade = 1.0 if prog == 0.0 else clamp(1.0 - prog / 0.55)
                 r_out = spec.range_px * 0.92
-                r_in = 26.0
+                r_in = 24.0
                 span = wrap_angle(ang - a0)
                 if abs(span) > 0.05:
                     for frac, base_a in ((1.0, 55), (0.62, 105), (0.3, 175)):
                         a_start = ang - span * frac
                         outer = arc_pts(x, y, r_out, a_start, ang, 16)
-                        inner = arc_pts(x, y, r_in + 24 * (1 - frac), ang, a_start, 16)
-                        poly = outer + inner
-                        pygame.draw.polygon(o, (*col, int(base_a * fade)), poly)
+                        inner = arc_pts(x, y, r_in + 22 * (1 - frac), ang, a_start, 16)
+                        pygame.draw.polygon(o, (*col, int(base_a * fade)), outer + inner)
                     pygame.draw.lines(o, (*col, int(235 * fade)), False, arc_pts(x, y, r_out, ang - span * 0.5, ang, 12), 3)
-                    if f.state in (FighterState.BLUE_RELEASE_2,):
+                    if f.state == FighterState.BLUE_RELEASE_2:
                         pygame.draw.lines(o, (*C["blue_tier2"], int(230 * fade)), False, arc_pts(x, y, r_out + 6, ang - span * 0.7, ang, 12), 3)
                     if f.state == FighterState.EXECUTION:
                         pygame.draw.lines(o, (*C["ink_dark"], int(220 * fade)), False, arc_pts(x, y, r_out + 6, ang - span * 0.8, ang, 12), 4)
-        # grapple rope
         g = f.grapple
         if g.active:
-            sx, sy = (g.start_x, g.start_y) if (g.start_x or g.start_y) else (x, y)
-            # rope origin follows fighter for a taut look
-            sx, sy = (x, y)
+            sx, sy = x, y
             tx, ty = g.tip_x, g.tip_y
             dx, dy = tx - sx, ty - sy
             ln = math.hypot(dx, dy)
@@ -1694,69 +1914,62 @@ class InkRenderer:
                 n = max(2, int(ln / 11))
                 for k in range(n + 1):
                     t = k / n
-                    px, py = sx + dx * t, sy + dy * t
-                    link = (int(px), int(py))
-                    pygame.draw.circle(o, (*C["grapple_cyan"], 235), link, 4, 2 if k % 2 else 0)
+                    pygame.draw.circle(o, (*C["grapple_cyan"], 235), (int(sx + dx * t), int(sy + dy * t)), 4, 2 if k % 2 else 0)
                 pygame.draw.line(o, (*C["ink_dark"], 150), (sx, sy), (tx, ty), 1)
-                ang = math.atan2(dy, dx)
-                arrow_head(o, C["grapple_cyan"], (tx, ty), ang, 14)
-                arrow_head(o, C["ink_dark"], (tx, ty), ang, 14) if False else None
+                arrow_head(o, C["grapple_cyan"], (tx, ty), math.atan2(dy, dx), 14)
                 if g.kind == "pillar":
                     pygame.draw.circle(o, (*C["grapple_cyan"], 220), (int(tx), int(ty)), 14, 3)
-        # fighter status chips above head (execute window)
         if f.can_execute_ticks > 0:
             self.text_outlined(o, "可处决!", 20, C["red_parry"], C["paper_card"], (x, y - 58), "center", "brush")
 
-    def _draw_rings(self) -> None:
+    def _draw_rings(self, cx: float, cy: float) -> None:
         for rg in self.rings:
             u = 1.0 - rg.life / rg.max_life
             r = lerp(rg.r0, rg.r1, ease_out(u))
             a = int(255 * (1 - u) ** 1.2)
+            sx, sy = int(rg.x - cx), int(rg.y - cy)
             if rg.fill:
-                pygame.draw.circle(self.over, (*rg.color, int(rg.fill * (1 - u))), (int(rg.x), int(rg.y)), int(r))
-            pygame.draw.circle(self.over, (*rg.color, a), (int(rg.x), int(rg.y)), max(1, int(r)), max(1, int(rg.width * (1 - u * 0.6))))
+                pygame.draw.circle(self.over, (*rg.color, int(rg.fill * (1 - u))), (sx, sy), int(r))
+            pygame.draw.circle(self.over, (*rg.color, a), (sx, sy), max(1, int(r)), max(1, int(rg.width * (1 - u * 0.6))))
 
-    def _draw_particles(self) -> None:
+    def _draw_particles(self, cx: float, cy: float) -> None:
         o = self.over
         for p in self.particles:
+            sx, sy = p.x - cx, p.y - cy
+            if sx < -20 or sx > ARENA_WIDTH + 20 or sy < -20 or sy > ARENA_HEIGHT + 20:
+                continue
             u = p.life / p.max_life
             if p.kind == "spark":
-                x2, y2 = p.x - p.vx * 1.6, p.y - p.vy * 1.6
-                pygame.draw.line(o, (*p.color, int(255 * clamp(u * 1.6))), (p.x, p.y), (x2, y2), max(1, int(p.size)))
+                pygame.draw.line(o, (*p.color, int(255 * clamp(u * 1.6))), (sx, sy), (sx - p.vx * 1.6, sy - p.vy * 1.6), max(1, int(p.size)))
             elif p.kind == "ink":
-                rad = max(1, int(p.size * (0.5 + 0.5 * u)))
-                pygame.draw.circle(o, (*p.color, int(230 * clamp(u * 1.5))), (int(p.x), int(p.y)), rad)
+                pygame.draw.circle(o, (*p.color, int(230 * clamp(u * 1.5))), (int(sx), int(sy)), max(1, int(p.size * (0.5 + 0.5 * u))))
             elif p.kind == "flame":
-                rad = max(1, int(p.size * u + 1))
-                pygame.draw.circle(o, (*p.color, int(220 * u)), (int(p.x), int(p.y)), rad)
-            else:  # mote
-                rad = max(1, int(p.size * (0.6 + 0.4 * u)))
-                pygame.draw.circle(o, (*p.color, int(200 * u)), (int(p.x), int(p.y)), rad)
+                pygame.draw.circle(o, (*p.color, int(220 * u)), (int(sx), int(sy)), max(1, int(p.size * u + 1)))
+            else:
+                pygame.draw.circle(o, (*p.color, int(200 * u)), (int(sx), int(sy)), max(1, int(p.size * (0.6 + 0.4 * u))))
 
-    def _draw_slashes(self) -> None:
+    def _draw_slashes(self, cx: float, cy: float) -> None:
         for s in self.slashes:
             u = 1.0 - s.life / s.max_life
             e = ease_out(min(1.0, u * 2.5))
-            end = (lerp(s.p0[0], s.p1[0], e), lerp(s.p0[1], s.p1[1], e))
+            p0 = (s.p0[0] - cx, s.p0[1] - cy)
+            p1 = (s.p1[0] - cx, s.p1[1] - cy)
+            end = (lerp(p0[0], p1[0], e), lerp(p0[1], p1[1], e))
             a = int(255 * clamp(1 - u ** 2))
             w = max(2, int(s.width * (1 - u * 0.7)))
-            dx, dy = end[0] - s.p0[0], end[1] - s.p0[1]
+            dx, dy = end[0] - p0[0], end[1] - p0[1]
             ln = math.hypot(dx, dy) or 1.0
             nx, ny = -dy / ln, dx / ln
             for off, frac in ((7, 0.30), (13, 0.16), (-6, 0.22)):
-                pygame.draw.line(
-                    self.over, (*s.color, int(a * frac)),
-                    (s.p0[0] + nx * off, s.p0[1] + ny * off),
-                    (end[0] + nx * off, end[1] + ny * off),
-                    max(1, w // 3),
-                )
-            pygame.draw.line(self.over, (*s.color, a), s.p0, end, w)
-            pygame.draw.line(self.over, (255, 255, 255, int(a * 0.8)), s.p0, end, max(1, w // 4))
+                pygame.draw.line(self.over, (*s.color, int(a * frac)),
+                                 (p0[0] + nx * off, p0[1] + ny * off), (end[0] + nx * off, end[1] + ny * off), max(1, w // 3))
+            pygame.draw.line(self.over, (*s.color, a), p0, end, w)
+            pygame.draw.line(self.over, (255, 255, 255, int(a * 0.8)), p0, end, max(1, w // 4))
 
-    def _draw_focus_lines(self, arena: ArenaSnapshot) -> None:
+    def _draw_focus_lines(self, arena: ArenaSnapshot, cx: float, cy: float) -> None:
         if self.focus is None:
             return
-        fx, fy, col = self.focus
+        fx, fy, col = self.focus[0] - cx, self.focus[1] - cy, self.focus[2]
         r = random.Random(arena.tick // 2)
         for _ in range(26):
             a = r.uniform(0, TAU)
@@ -1764,25 +1977,43 @@ class InkRenderer:
             d1 = d0 + r.uniform(90, 330)
             pygame.draw.line(self.over, (*col, r.randint(60, 130)), pol(fx, fy, a, d0), pol(fx, fy, a, d1), r.choice((1, 2, 2, 3)))
 
-    def _draw_callouts(self, surf: pygame.Surface) -> None:
+    def _draw_callouts(self, surf: pygame.Surface, cx: float, cy: float) -> None:
+        placed: List[pygame.Rect] = []
         for c in self.callouts:
             age = c.max_life - c.life
             pop = 1.0 + 0.22 * clamp(1 - age / 7.0)
-            size = min(42, max(14, int(c.size * 0.82 * pop) // 2 * 2))
+            size = min(40, max(14, int(c.size * 0.80 * pop) // 2 * 2))
             a = int(255 * clamp(c.life / 18.0))
-            self.text_outlined(surf, c.text, size, c.color, c.outline, (c.x, c.y), "center", "brush", True, a)
+            sx = clamp(c.x - cx, 92, ARENA_WIDTH - 92)
+            sy = clamp(c.y - cy, 122, ARENA_HEIGHT - 58)
+            f = get_font(size, "brush", True)
+            tw, th = f.size(c.text)
+            rect = pygame.Rect(0, 0, tw + 12, th + 6)
+            rect.center = (int(sx), int(sy))
+            # Stagger vertically if colliding with an existing callout rect
+            for _attempt in range(5):
+                hit = next((pr for pr in placed if rect.colliderect(pr)), None)
+                if hit is None:
+                    break
+                if hit.top - rect.height - 4 >= 116:
+                    rect.bottom = hit.top - 4
+                else:
+                    rect.top = min(ARENA_HEIGHT - 50 - rect.height, hit.bottom + 4)
+            rect.clamp_ip(pygame.Rect(16, 114, ARENA_WIDTH - 32, ARENA_HEIGHT - 166))
+            placed.append(rect)
+            self.text_outlined(surf, c.text, size, c.color, c.outline, rect.center, "center", "brush", True, a)
 
     # ----------------------------------------------------------- F2 debug layer
     def _ai_delay_label(self, telemetry: TelemetrySnapshot) -> str:
         ms = int(telemetry.effective_delay_ms)
         return "-0ms 实时作弊" if ms <= 0 else f"AI视角 (-{ms}ms)"
 
-    def _draw_debug_under(self, arena: ArenaSnapshot, telemetry: TelemetrySnapshot) -> None:
+    def _draw_debug_under(self, view_fighters: Tuple[FighterSnapshot, FighterSnapshot]) -> None:
         u = self.under
-        for i, f in enumerate(arena.fighters):
+        for i, f in enumerate(view_fighters):
             if f.state == FighterState.KO:
                 continue
-            spec, _side, col = self._spec_for(f)
+            spec, _side, _col = self._spec_for(f)
             spec = spec or WHITE_1
             r = spec.range_px
             half = math.radians(spec.arc_deg) / 2
@@ -1795,23 +2026,33 @@ class InkRenderer:
             pygame.draw.polygon(u, (*base, 46 if active else 20), pts)
             pygame.draw.lines(u, (*base, 150 if active else 80), True, pts, 1)
 
-    def _draw_debug_over(self, arena: ArenaSnapshot, telemetry: TelemetrySnapshot) -> None:
+    def _draw_debug_over(
+        self, arena: ArenaSnapshot, view_fighters: Tuple[FighterSnapshot, FighterSnapshot],
+        telemetry: TelemetrySnapshot, cx: float, cy: float,
+    ) -> None:
         o = self.over
-        a, b = arena.fighters
-        blocked = line_intersects_any_pillar(a.x, a.y, b.x, b.y, arena.pillars)
+        a_w, b_w = arena.fighters
+        a, b = view_fighters
+        blocked = line_intersects_any_pillar(a_w.x, a_w.y, b_w.x, b_w.y, floor_id=a_w.floor)
         lcol = C["red_parry"] if blocked else C["hp_green"]
         dashed_line(o, (*lcol, 200), (a.x, a.y), (b.x, b.y), 10, 7, 2)
         mx, my = (a.x + b.x) / 2, (a.y + b.y) / 2
-        dist = math.hypot(a.x - b.x, a.y - b.y)
-        label = f"{'LOS 被石柱遮挡' if blocked else 'LOS 通畅'} · {int(dist)}px"
-        self._debug_tag(o, label, (mx, my - 18), lcol)
-        for px, py, pr in arena.pillars:
-            pygame.draw.circle(o, (*lcol, 70), (int(px), int(py)), int(pr + 6), 1)
-        g = telemetry.ghost_fighter
-        if g is None:
+        dist = math.hypot(a_w.x - b_w.x, a_w.y - b_w.y)
+        label = f"{'LOS 被障碍遮挡' if blocked else 'LOS 通畅'} · {int(dist)}px"
+        los_pos = [clamp(mx, 90, ARENA_WIDTH - 90), clamp(my - 18, 120, ARENA_HEIGHT - 56)]
+
+        layout = get_floor_layout(a_w.floor)
+        for px, py, pr in layout.pillars:
+            pygame.draw.circle(o, (*lcol, 70), (int(px - cx), int(py - cy)), int(pr + 6), 1)
+        for w in layout.walls:
+            pygame.draw.rect(o, (*lcol, 95), (int(w.x - cx - 2), int(w.y - cy - 2), int(w.w + 4), int(w.h + 4)), 1)
+
+        g_w = telemetry.ghost_fighter
+        if g_w is None:
+            self._debug_tag(o, label, (los_pos[0], los_pos[1]), lcol)
             return
-        tint = C["ghost_tint"]
-        ghost_col = C["red_parry"] if telemetry.effective_delay_ms <= 0 else tint
+        g = _shift_fighter(g_w, cx, cy)
+        ghost_col = C["red_parry"] if telemetry.effective_delay_ms <= 0 else C["ghost_tint"]
         gx, gy = g.x, g.y
         pygame.draw.circle(o, (*ghost_col, 44), (int(gx), int(gy)), 22)
         dashed_circle(o, (*ghost_col, 235), (gx, gy), 22, 2, 18, self.frame * 0.02)
@@ -1820,24 +2061,26 @@ class InkRenderer:
         tip = pol(gx, gy, g.facing, 70)
         dashed_line(o, (*ghost_col, 230), (hx, hy), tip, 6, 4, 3)
         arrow_head(o, (*ghost_col, 240), tip, g.facing, 8)
-        # dotted arrow ghost -> real position of the same fighter
-        real = arena.fighters[g.fighter_id] if g.fighter_id in (0, 1) else a
+        real = view_fighters[g.fighter_id] if g.fighter_id in (0, 1) else a
         d = math.hypot(real.x - gx, real.y - gy)
-        if d > 6:
+        if d > 50:
             ang = math.atan2(real.y - gy, real.x - gx)
             p0 = pol(gx, gy, ang, 24)
             p1 = pol(real.x, real.y, ang + math.pi, 24)
-            if d > 50:
-                dotted_line(o, (*ghost_col, 230), p0, p1, 10, 2)
-                arrow_head(o, (*ghost_col, 240), p1, ang, 11)
-        self._debug_tag(o, self._ai_delay_label(telemetry), (gx, gy - 40), ghost_col)
+            dotted_line(o, (*ghost_col, 230), p0, p1, 10, 2)
+            arrow_head(o, (*ghost_col, 240), p1, ang, 11)
+        g_pos = (clamp(gx, 80, ARENA_WIDTH - 80), clamp(gy - 40, 120, ARENA_HEIGHT - 56))
+        if abs(los_pos[0] - g_pos[0]) < 150 and abs(los_pos[1] - g_pos[1]) < 28:
+            los_pos[1] = clamp(g_pos[1] - 28 if g_pos[1] > 152 else g_pos[1] + 28, 120, ARENA_HEIGHT - 56)
+        self._debug_tag(o, label, (los_pos[0], los_pos[1]), lcol)
+        self._debug_tag(o, self._ai_delay_label(telemetry), g_pos, ghost_col)
         spec = WHITE_1
         half = math.radians(spec.arc_deg) / 2
         pts = [(gx, gy)] + arc_pts(gx, gy, spec.range_px, g.facing - half, g.facing + half, 16)
         pygame.draw.lines(o, (*ghost_col, 120), True, pts, 1)
 
     def _debug_tag(self, surf: pygame.Surface, s: str, pos: Point, color: Color) -> None:
-        f = get_font(14, "ui", True)
+        f = get_font(13, "ui", True)
         w, h = f.size(s)
         rect = pygame.Rect(0, 0, w + 14, h + 6)
         rect.center = (int(pos[0]), int(pos[1]))
@@ -1845,6 +2088,80 @@ class InkRenderer:
         pygame.draw.rect(surf, (*C["ink_light"], 255), rect, 1, border_radius=3)
         pygame.draw.rect(surf, (*color, 255), (rect.x, rect.y, 4, rect.h), border_radius=2)
         self.text(surf, s, 13, C["ink_dark"], rect.center, "center", "ui", True)
+
+    # ----------------------------------------------------------- Minimap
+    def _draw_minimap(
+        self, out: pygame.Surface, arena: ArenaSnapshot, layout: FloorLayout,
+        telemetry: TelemetrySnapshot, cx: float, cy: float,
+    ) -> None:
+        mm = self._minimap_surf
+        mm.fill((0, 0, 0, 0))
+        pygame.draw.rect(mm, (*C["paper_card"], 212), (0, 0, MINIMAP_W, MINIMAP_H), border_radius=4)
+        pygame.draw.rect(mm, (*C["ink_mid"], 190), (0, 0, MINIMAP_W, MINIMAP_H), 1, border_radius=4)
+
+        fx, fy, fw, fh = get_floor_world_rect(layout.floor_id)
+        pad = 10
+        sc = min((MINIMAP_W - pad * 2) / max(1.0, fw), (MINIMAP_H - pad * 2) / max(1.0, fh))
+        ox = (MINIMAP_W - fw * sc) * 0.5 - fx * sc
+        oy = (MINIMAP_H - fh * sc) * 0.5 - fy * sc
+
+        def mp(wx: float, wy: float) -> Tuple[int, int]:
+            return (int(round(wx * sc + ox)), int(round(wy * sc + oy)))
+
+        if layout.shape == "circle":
+            mcx, mcy = mp(ARENA_CENTER[0], ARENA_CENTER[1])
+            pygame.draw.circle(mm, (*C["ink_wash"], 200), (mcx, mcy), max(2, int(ARENA_RADIUS * sc)))
+            pygame.draw.circle(mm, C["ink_mid"], (mcx, mcy), max(2, int(ARENA_RADIUS * sc)), 1)
+        else:
+            bx, by, bw, bh = layout.bounds
+            mr = pygame.Rect(int(bx * sc + ox), int(by * sc + oy), max(2, int(bw * sc)), max(2, int(bh * sc)))
+            pygame.draw.rect(mm, (*C["ink_wash"], 200), mr, border_radius=2)
+            pygame.draw.rect(mm, C["ink_mid"], mr, 1, border_radius=2)
+
+        for b in layout.bamboos:
+            pygame.draw.circle(mm, (*C["bamboo_fill"], 150), mp(b.x, b.y), max(3, int(b.radius * sc)))
+        for px, py, pr in layout.pillars:
+            pygame.draw.circle(mm, C["pillar_rim"], mp(px, py), max(2, int(pr * sc)))
+        for w in layout.walls:
+            pygame.draw.rect(mm, C["wall_fill"], (int(w.x * sc + ox), int(w.y * sc + oy), max(2, int(w.w * sc)), max(2, int(w.h * sc))))
+
+        # Portals
+        p1_fl, p2_fl = arena.fighters[0].floor, arena.fighters[1].floor
+        for pt in layout.portals:
+            leads = p1_fl != p2_fl and (
+                pt.target_floor == p2_fl
+                or (p2_fl > p1_fl and pt.target_floor > p1_fl)
+                or (p2_fl < p1_fl and pt.target_floor < p1_fl)
+            )
+            pygame.draw.circle(mm, C["red_parry"] if leads else C["portal_gold"], mp(pt.x, pt.y), 4)
+
+        # Active Soul Blooms & Blade Shrines
+        for bl in arena.blooms:
+            if bl.floor == layout.floor_id and bl.active:
+                pygame.draw.circle(mm, C["bloom_jade"], mp(bl.x, bl.y), 3)
+        for sh in arena.shrines:
+            if sh.floor == layout.floor_id and sh.active:
+                sx, sy = mp(sh.x, sh.y)
+                pygame.draw.polygon(mm, C["ochre_gold"], [(sx, sy - 4), (sx + 4, sy), (sx, sy + 4), (sx - 4, sy)])
+
+        # Camera viewport box
+        vr = pygame.Rect(int(cx * sc + ox), int(cy * sc + oy), int(ARENA_WIDTH * sc), int(ARENA_HEIGHT * sc))
+        pygame.draw.rect(mm, (*C["ink_dark"], 110), vr, 1)
+
+        # Fighters (enemy hidden when in stealth!)
+        f0, f1 = arena.fighters
+        if f1.floor == layout.floor_id and (not f1.in_stealth or telemetry.debug_overlay):
+            p2 = mp(f1.x, f1.y)
+            pygame.draw.circle(mm, C["paper_card"], p2, 5)
+            pygame.draw.circle(mm, C["p2_accent"], p2, 4)
+        p1 = mp(f0.x, f0.y)
+        pygame.draw.circle(mm, C["paper_card"], p1, 5)
+        pygame.draw.circle(mm, C["p1_accent"], p1, 4)
+
+        mx0 = ARENA_WIDTH - MINIMAP_W - 12
+        my0 = ARENA_HEIGHT - MINIMAP_H - 12
+        out.blit(mm, (mx0, my0))
+        self.text_outlined(out, layout.name_cn, 11, C["ink_dark"], C["paper_card"], (mx0 + MINIMAP_W // 2, my0 - 9), "center", "ui", True)
 
     # ----------------------------------------------------------- HUD
     def _hbar(self, surf, rect, frac, fill, back=None, border=None, trail=None, trail_color=(235, 225, 210)) -> None:
@@ -1859,13 +2176,10 @@ class InkRenderer:
             pygame.draw.rect(surf, fill, (rect.x, rect.y, w, rect.height), border_radius=rect.height // 2)
             hl = pygame.Rect(rect.x + 2, rect.y + 1, max(0, w - 4), max(1, rect.height // 3))
             if hl.width > 0:
-                s = pygame.Surface(hl.size, pygame.SRCALPHA)
-                pygame.draw.rect(s, (255, 255, 255, 55), s.get_rect(), border_radius=hl.height // 2)
-                surf.blit(s, hl)
+                pygame.draw.rect(surf, mix(fill, (255, 255, 255), 0.35), hl, border_radius=max(1, hl.height // 2))
         pygame.draw.rect(surf, border or C["ink_dark"], rect, 2 if rect.height >= 12 else 1, border_radius=rect.height // 2)
 
     def _card(self, surf, rect, title: Optional[str] = None, accent: Optional[Color] = None) -> None:
-        # Flat ink card: hairline frame, small seal square, quiet title.
         rect = pygame.Rect(rect)
         pygame.draw.rect(surf, C["paper_card"], rect, border_radius=3)
         pygame.draw.rect(surf, C["ink_wash"], rect, 1, border_radius=3)
@@ -1879,120 +2193,131 @@ class InkRenderer:
             left = idx == 0
             x0 = 20 if left else ARENA_WIDTH - 20 - 300
             w = 300
-            # backing plate
-            plate = pygame.Surface((w + 16, 108), pygame.SRCALPHA)
-            pygame.draw.rect(plate, (*C["paper_card"], 178), plate.get_rect(), border_radius=4)
-            pygame.draw.rect(plate, (*C["ink_light"], 170), plate.get_rect(), 1, border_radius=4)
-            out.blit(plate, (x0 - 8, 8))
+            out.blit(self._hud_plate_surf, (x0 - 8, 8))
             acc = C["ink_dark"] if left else C["vermilion"]
-            name = self.NAMES[idx]
-            self.text(out, name, 17, acc, (x0 + (0 if left else w), 12), "topleft" if left else "topright", "brush", True)
-            # BO3 round seals
-            for k in range(2):
-                sx = x0 + (130 + k * 24 if left else w - 130 - k * 24 - 18)
-                won = arena.scores[idx] > k
-                r = pygame.Rect(sx, 14, 18, 18)
-                pygame.draw.rect(out, C["red_parry"] if won else C["ink_wash"], r, border_radius=3)
-                pygame.draw.rect(out, C["ink_dark"], r, 2, border_radius=3)
-                if won:
-                    self.text(out, "胜", 12, C["paper_card"], r.center, "center", "brush", True)
+            self.text(out, self.NAMES[idx], 17, acc, (x0 + (0 if left else w), 12), "topleft" if left else "topright", "brush", True)
+            if tel.game_mode == GameMode.DUEL_1V1:
+                for k in range(2):
+                    sx = x0 + (130 + k * 24 if left else w - 130 - k * 24 - 18)
+                    won = arena.scores[idx] > k
+                    r = pygame.Rect(sx, 14, 18, 18)
+                    pygame.draw.rect(out, C["red_parry"] if won else C["ink_wash"], r, border_radius=3)
+                    pygame.draw.rect(out, C["ink_dark"], r, 2, border_radius=3)
+                    if won:
+                        self.text(out, "胜", 12, C["paper_card"], r.center, "center", "brush", True)
             bar = pygame.Rect(x0, 38, w, 18)
-            if not left:
-                pass
             hpf = f.hp / max(1.0, f.max_hp)
             hcol = mix(C["hp_red"], C["hp_green"], clamp((hpf - 0.15) / 0.5))
             self._draw_bar_dir(out, bar, hpf, hcol, left, trail=self.hp_trail[idx] / max(1.0, f.max_hp))
-            self.text(out, f"{int(max(0, f.hp))}", 12, C["paper_card"], (bar.x + 8, bar.centery) if left else (bar.right - 8, bar.centery),
+            self.text(out, f"{int(max(0, f.hp))}", 12, C["paper_card"],
+                      (bar.x + 8, bar.centery) if left else (bar.right - 8, bar.centery),
                       "midleft" if left else "midright", "ui", True)
             self._draw_bar_dir(out, pygame.Rect(x0, 60, w, 9), f.stamina / max(1.0, f.max_stamina), C["stamina_gold"], left)
             rage_full = f.rage >= f.max_rage - 1e-3
             rcol = C["rage_flame"] if not rage_full else mix(C["rage_flame"], C["blue_tier2"], 0.5 + 0.5 * math.sin(self.frame * 0.3))
             self._draw_bar_dir(out, pygame.Rect(x0, 72, w, 9), f.rage / max(1.0, f.max_rage), rcol, left)
-            # Showdown Boss Silver-White Aegis Shield bar when max_aegis > 0!
             if f.max_aegis > 0.0:
                 af = f.aegis / max(1.0, f.max_aegis)
                 acol = C["red_parry"] if f.aegis_broken_ticks > 0 else C["aegis_silver"]
-                self._draw_bar_dir(out, pygame.Rect(x0, 112, w, 10), af, acol, left)
+                aplate = pygame.Rect(x0 - 8, 118, w + 16, 30)
+                pygame.draw.rect(out, C["paper_card"], aplate, border_radius=3)
+                pygame.draw.rect(out, C["ink_light"], aplate, 1, border_radius=3)
+                self._draw_bar_dir(out, pygame.Rect(x0, 122, w, 10), af, acol, left)
                 albl = "罡气已破 · 易伤!" if f.aegis_broken_ticks > 0 else f"征神罡气 {int(f.aegis)}/{int(f.max_aegis)}"
-                self.text(out, albl, 11, C["aegis_rim"], (x0 + w // 2, 128), "center", "ui", True)
-            # skill badges (4 compact pills: Q spools, F break, C heal, V ult)
+                self.text(out, albl, 11, C["aegis_rim"], (x0 + w // 2, 140), "center", "ui", True)
+
+            # Skill badges with real recharge/CD feedback on Q grapple!
+            max_g = 4 if "pojun" in f.souljades else GRAPPLE_MAX_CHARGES
             badges = (
-                (f"Q索{f.grapple_charges}", 0 if f.grapple_charges > 0 else 1, 1, C["grapple_cyan"]),
-                ("F 拆火", f.break_cd, BREAK_COOLDOWN_TICKS, C["awaken_flame"]),
-                (f"C药x{f.heal_charges}", 0 if f.heal_charges > 0 else 1, 1, C["heal_jade"]),
-                ("V 觉醒", 0 if rage_full else 1, 1, C["awaken_flame"]),
+                (f"Q索{f.grapple_charges}", f.grapple_charges <= 0 or f.grapple_cd > 0, f.grapple_cd, GRAPPLE_COOLDOWN_TICKS, C["grapple_cyan"],
+                 (1.0 - f.grapple_recharge_ticks / max(1, GRAPPLE_RECHARGE_TICKS)) if f.grapple_charges < max_g else 0.0),
+                ("F 拆火", f.break_cd > 0, f.break_cd, BREAK_COOLDOWN_TICKS, C["awaken_flame"], 0.0),
+                (f"C药x{f.heal_charges}", f.heal_charges <= 0, 1 if f.heal_charges <= 0 else 0, 1, C["heal_jade"], 0.0),
+                ("V 觉醒", not rage_full, 1 if not rage_full else 0, 1, C["awaken_flame"], 0.0),
             )
-            for k, (lab, cd, tot, col) in enumerate(badges):
+            for k, (lab, on_cd, cd, tot, col, fill_frac) in enumerate(badges):
                 bx = x0 + (k * 75 if left else w - 70 - k * 75)
                 r = pygame.Rect(bx, 86, 70, 22)
-                ready = cd <= 0
                 if lab.startswith("V") and f.awakened_ticks > 0:
                     pygame.draw.rect(out, C["vermilion"], r, border_radius=3)
-                    pygame.draw.rect(out, C["vermilion"], r, 1, border_radius=3)
                     self.text(out, f"觉醒{f.awakened_ticks // TICK_RATE + 1}s", 11, C["paper_card"], r.center, "center", "ui", True)
                     continue
-                pygame.draw.rect(out, C["paper_card"] if ready else C["ink_wash"], r, border_radius=3)
-                if not ready and tot > 1:
-                    cw = int(r.width * (1 - clamp(cd / tot)))
-                    pygame.draw.rect(out, mix(col, C["paper_card"], 0.72), (r.x, r.y, cw, r.height), border_radius=3)
-                pygame.draw.rect(out, C["ink_mid"] if ready else C["ink_light"], r, 1, border_radius=3)
-                if ready:
+                pygame.draw.rect(out, C["ink_wash"] if on_cd else C["paper_card"], r, border_radius=3)
+                if lab.startswith("Q"):
+                    if f.grapple_charges <= 0 and fill_frac > 0:
+                        pygame.draw.rect(out, mix(col, C["paper_card"], 0.65), (r.x, r.y, int(r.w * clamp(fill_frac)), r.h), border_radius=3)
+                    elif on_cd and tot > 1:
+                        cw = int(r.w * (1 - clamp(cd / tot)))
+                        pygame.draw.rect(out, mix(col, C["paper_card"], 0.72), (r.x, r.y, cw, r.h), border_radius=3)
+                    elif f.grapple_charges < max_g and fill_frac > 0:
+                        pygame.draw.rect(out, mix(col, C["paper_card"], 0.72), (r.x, r.bottom - 3, int(r.w * clamp(fill_frac)), 3))
+                elif on_cd and tot > 1:
+                    cw = int(r.w * (1 - clamp(cd / tot)))
+                    pygame.draw.rect(out, mix(col, C["paper_card"], 0.72), (r.x, r.y, cw, r.h), border_radius=3)
+                pygame.draw.rect(out, C["ink_light"] if on_cd else C["ink_mid"], r, 1, border_radius=3)
+                if not on_cd:
                     pygame.draw.circle(out, C["vermilion"], (r.x + 7, r.y + 7), 2)
-                self.text(out, lab, 11, C["ink_dark"] if ready else C["ink_mid"], r.center, "center", "ui", True)
-        # center timer seal + 4-floor Sunset Pavilion navigator strip
+                self.text(out, lab, 11, C["ink_mid"] if on_cd else C["ink_dark"], r.center, "center", "ui", True)
+
+        # Center timer seal + 6-floor Sunset Pavilion strip (fits strictly between HUD plates!)
         secs = max(0, math.ceil(arena.time_left_ticks / TICK_RATE))
-        cx, cy = ARENA_WIDTH // 2, 34
-        pygame.draw.circle(out, (*C["paper_card"],), (cx, cy), 27)
-        pygame.draw.circle(out, C["ink_mid"], (cx, cy), 27, 1)
-        pygame.draw.circle(out, C["vermilion"], (cx, cy), 23, 1)
-        tcol = C["red_parry"] if secs <= 10 else C["ink_dark"]
-        self.text(out, f"{secs}", 26, tcol, (cx, cy - 1), "center", "brush", True)
+        cx, cy = ARENA_WIDTH // 2, 32
+        pygame.draw.circle(out, C["paper_card"], (cx, cy), 24)
+        pygame.draw.circle(out, C["ink_mid"], (cx, cy), 24, 1)
+        pygame.draw.circle(out, C["vermilion"], (cx, cy), 20, 1)
+        self.text(out, f"{secs}", 24, C["red_parry"] if secs <= 10 else C["ink_dark"], (cx, cy - 1), "center", "brush", True)
         if tel.game_mode == GameMode.SHOWDOWN_PVE:
-            hdr_sub = f"征神第 {tel.showdown_stage} 关 · {tel.showdown_boss_name}"
+            hdr_sub = f"征神第 {tel.showdown_stage}/{tel.showdown_total_stages} 关 · {tel.showdown_boss_name}"
         elif tel.game_mode == GameMode.DOJO_TUTORIAL:
             hdr_sub = "武道试招 · 极速道场"
         else:
             hdr_sub = f"第 {arena.round_index} 回合 · BO3"
-        self.text(out, hdr_sub, 12, C["ink_mid"], (cx, 68), "center", "ui", True)
-        # 4-floor indicator pills (院 / 一层 / 二层 / 天台)
+        self.text_outlined(out, hdr_sub, 12, C["ink_dark"], C["paper_card"], (cx, 64), "center", "ui", True)
+
         p1_fl, p2_fl = arena.fighters[0].floor, arena.fighters[1].floor
-        fw, fgap = 46, 4
-        fx0 = cx - (4 * fw + 3 * fgap) // 2
-        for fid in range(4):
-            fr = pygame.Rect(fx0 + fid * (fw + fgap), 80, fw, 20)
+        fw, fgap = 42, 3
+        fx0 = cx - (NUM_FLOORS * fw + (NUM_FLOORS - 1) * fgap) // 2
+        for fid in range(NUM_FLOORS):
+            fr = pygame.Rect(fx0 + fid * (fw + fgap), 76, fw, 20)
             is_p1 = fid == p1_fl
             pygame.draw.rect(out, C["ink_dark"] if is_p1 else C["paper_card"], fr, border_radius=3)
-            pygame.draw.rect(out, C["ink_dark"] if is_p1 else C["ink_wash"], fr, 1, border_radius=3)
+            pygame.draw.rect(out, C["ink_dark"] if is_p1 else C["ink_light"], fr, 1, border_radius=3)
             self.text(out, FLOOR_LAYOUTS[fid].short_tag, 11, C["paper_card"] if is_p1 else C["ink_mid"], fr.center, "center", "ui", is_p1)
             if fid == p2_fl:
                 pygame.draw.circle(out, C["red_parry"], (fr.right - 5, fr.y + 5), 4)
-        # Dojo Tutorial banner
-        if tel.game_mode == GameMode.DOJO_TUTORIAL and tel.dojo_step_title:
-            ban = pygame.Rect(ARENA_WIDTH // 2 - 280, 108, 560, 62)
-            pygame.draw.rect(out, C["paper_card"], ban, border_radius=4)
-            pygame.draw.rect(out, C["ink_light"], ban, 1, border_radius=4)
-            pygame.draw.line(out, C["vermilion"], (ban.x + 18, ban.y + 8), (ban.right - 18, ban.y + 8), 2)
-            self.text(out, f"{tel.dojo_step_title}   |   {tel.dojo_progress}", 14, C["ink_dark"], (ban.centerx, ban.y + 20), "center", "ui", True)
-            self.text(out, tel.dojo_step_hint, 13, C["ink_dark"], (ban.centerx, ban.y + 42), "center", "ui")
-        elif tel.ready_ticks > 0:
-            ban = pygame.Rect(ARENA_WIDTH // 2 - 140, 118, 280, 44)
-            pygame.draw.rect(out, C["paper_card"], ban, border_radius=4)
-            pygame.draw.rect(out, C["ink_light"], ban, 1, border_radius=4)
-            self.text(out, "比武开始 · 请接招", 24, C["ink_dark"], ban.center, "center", "brush", True)
+
+        # Dojo banner or ready banner (never shown behind round/match end cards!)
+        if not (arena.round_over or arena.match_over):
+            if tel.game_mode == GameMode.DOJO_TUTORIAL and tel.dojo_step_title:
+                ban = pygame.Rect(ARENA_WIDTH // 2 - 270, 106, 540, 62)
+                pygame.draw.rect(out, C["paper_card"], ban, border_radius=4)
+                pygame.draw.rect(out, C["ink_light"], ban, 1, border_radius=4)
+                pygame.draw.line(out, C["vermilion"], (ban.x + 18, ban.y + 8), (ban.right - 18, ban.y + 8), 2)
+                self.text(out, f"{tel.dojo_step_title}   |   {tel.dojo_progress}", 14, C["ink_dark"], (ban.centerx, ban.y + 20), "center", "ui", True)
+                self.text(out, tel.dojo_step_hint, 13, C["ink_dark"], (ban.centerx, ban.y + 42), "center", "ui")
+            elif tel.ready_ticks > 0:
+                ban = pygame.Rect(ARENA_WIDTH // 2 - 140, 116, 280, 44)
+                pygame.draw.rect(out, C["paper_card"], ban, border_radius=4)
+                pygame.draw.rect(out, C["ink_light"], ban, 1, border_radius=4)
+                self.text(out, "比武开始 · 请接招", 24, C["ink_dark"], ban.center, "center", "brush", True)
+
         if tel.slow_motion:
-            self.text_outlined(out, "慢放", 20, C["blue_focus"], C["paper_card"], (cx, 118), "center", "brush")
+            self.text_outlined(out, "慢放", 18, C["blue_focus"], C["paper_card"], (cx, 114), "center", "brush")
         if tel.spectator_mode:
-            sy = 142 if tel.slow_motion else 120
-            sw = get_font(15, "ui", True).size("观战模式 AI vs AI")[0] + 24
-            srect = pygame.Rect(cx - sw // 2, sy - 12, sw, 24)
+            sy = 136 if tel.slow_motion else 114
+            sw = get_font(13, "ui", True).size("观战模式 AI vs AI")[0] + 22
+            srect = pygame.Rect(cx - sw // 2, sy - 11, sw, 22)
             pygame.draw.rect(out, C["paper_card"], srect, border_radius=3)
-            pygame.draw.rect(out, C["ink_wash"], srect, 1, border_radius=3)
-            self.text(out, "观战模式 AI vs AI", 15, C["vermilion"], (cx, sy), "center", "ui", True)
-        # Bottom-left live input pill
+            pygame.draw.rect(out, C["ink_light"], srect, 1, border_radius=3)
+            self.text(out, "观战模式 AI vs AI", 13, C["vermilion"], (cx, sy), "center", "ui", True)
+
+        # Bottom-left live input pill (width bounded so it never touches the corner minimap!)
         if not tel.spectator_mode and not arena.match_over:
-            act_txt = "输入响应: " + (" ".join(tel.active_keys) if tel.active_keys else "就绪 (WASD/左键/右键/空格/Q+左键/C/F/V · ESC暂停)")
+            act_txt = "输入响应: " + (" ".join(tel.active_keys) if tel.active_keys else "就绪 (WASD/左/右/空格/Q+左/C/F/V · ESC暂停)")
+            max_pw = ARENA_WIDTH - MINIMAP_W - 42
+            act_txt = wrap_cjk_text(act_txt, 12, max_pw - 18, "ui", 1)[0]
             tw = get_font(12, "ui", True).size(act_txt)[0]
-            pb = pygame.Rect(14, ARENA_HEIGHT - 32, tw + 16, 24)
+            pb = pygame.Rect(14, ARENA_HEIGHT - 32, min(max_pw, tw + 16), 24)
             pygame.draw.rect(out, C["ink_dark"] if tel.active_keys else C["paper_card"], pb, border_radius=3)
             pygame.draw.rect(out, C["ink_light"], pb, 1, border_radius=3)
             self.text(out, act_txt, 12, C["paper_card"] if tel.active_keys else C["ink_mid"], pb.center, "center", "ui", True)
@@ -2009,7 +2334,7 @@ class InkRenderer:
     def _draw_panel(self, out: pygame.Surface, arena: ArenaSnapshot, tel: TelemetrySnapshot) -> None:
         X = ARENA_WIDTH + 12
         W = PANEL_WIDTH - 22
-        # --- title seal ---
+
         r = pygame.Rect(X, 10, W, 58)
         self._card(out, r, accent=C["vermilion"])
         self.text(out, "永劫无间2D", 28, C["ink_dark"], (X + 14, 13), "topleft", "brush", True)
@@ -2019,7 +2344,6 @@ class InkRenderer:
         pygame.draw.rect(out, C["paper_card"], seal.inflate(-8, -8), 2, border_radius=3)
         self.text(out, "剑", 26, C["paper_card"], seal.center, "center", "brush", True)
 
-        # --- AI mode + latency badge ---
         r = pygame.Rect(X, 76, W, 108)
         self._card(out, r, accent=C["indigo"])
         chips = ((AIMode.RULE_FSM, "1 FSM"), (AIMode.CHEAT_0MS, "2 0ms作弊"), (AIMode.FAIR_200MS_PPO, "3 200ms公平PPO"))
@@ -2049,14 +2373,28 @@ class InkRenderer:
             pygame.draw.rect(out, C["indigo"], (badge.x, badge.y, 5, badge.h), border_radius=2)
             self.text(out, f"{ms} ms", 32, C["ink_dark"], (badge.x + 16, badge.centery), "midleft", "ui", True)
             self.text(out, "人类级反应延迟", 14, C["ink_mid"], (badge.right - 12, badge.centery), "midright", "ui", True)
-        self.text(out, tel.ai_label or "", 12, C["ink_mid"], (r.x + 12, r.bottom - 18), "topleft", "ui")
+        lbl_txt = wrap_cjk_text(tel.ai_label or "", 12, r.w - 24, "ui", 1)[0] if tel.ai_label else ""
+        self.text(out, lbl_txt, 12, C["ink_mid"], (r.x + 12, r.bottom - 18), "topleft", "ui")
 
-        # --- GRU playstyle ---
+        # GRU / Cross-Stage Boss Scouting style readout
         r = pygame.Rect(X, 192, W, 148)
-        gru_title = "GRU 玩家流派实时识别" if tel.deep_ai_active else "GRU 流派识别（PPO 对手时启用）"
-        self._card(out, r, gru_title, C["p1_accent"] if tel.deep_ai_active else C["ink_light"])
-        probs = list(tel.style_probs) + [0.0] * 4
-        top = int(clamp(tel.detected_style_idx, 0, 3))
+        show_scout = tel.boss_habit_rounds > 0 and not tel.deep_ai_active
+        if show_scout:
+            gru_title = f"跨关习战档案（已录 {tel.boss_habit_rounds} 关）"
+            probs = list(tel.boss_habit_probs) + [0.0] * 4
+            top = int(max(range(4), key=lambda k: probs[k]))
+            gru_acc = C["vermilion"]
+        elif tel.deep_ai_active:
+            gru_title = "GRU 玩家流派实时识别"
+            probs = list(tel.style_probs) + [0.0] * 4
+            top = int(clamp(tel.detected_style_idx, 0, 3))
+            gru_acc = C["p1_accent"]
+        else:
+            gru_title = "GRU 流派识别（PPO 对手时启用）"
+            probs = list(tel.style_probs) + [0.0] * 4
+            top = int(clamp(tel.detected_style_idx, 0, 3))
+            gru_acc = C["ink_light"]
+        self._card(out, r, gru_title, gru_acc)
         for k in range(4):
             y = r.y + 34 + k * 27
             is_top = k == top
@@ -2064,41 +2402,53 @@ class InkRenderer:
                 pygame.draw.rect(out, C["vermilion_wash"], (r.x + 6, y - 3, r.w - 12, 25), border_radius=3)
                 pygame.draw.polygon(out, C["vermilion"], [(r.x + 12, y + 9), (r.x + 18, y + 3), (r.x + 24, y + 9), (r.x + 18, y + 15)])
             self.text(out, STYLE_NAMES_CN[k], 13, C["ink_dark"] if is_top else C["ink_mid"], (r.x + 28, y + 9), "midleft", "ui", is_top)
-            bar = pygame.Rect(r.x + 130, y + 4, 112, 10)
-            self._hbar(out, bar, probs[k], C["ink_dark"] if is_top else C["ink_light"], border=C["ink_light"])
+            self._hbar(out, pygame.Rect(r.x + 130, y + 4, 112, 10), probs[k], C["ink_dark"] if is_top else C["ink_light"], border=C["ink_light"])
             self.text(out, f"{int(round(probs[k] * 100))}%", 12, C["ink_dark"], (r.right - 8, y + 9), "midright", "ui", True)
 
-        # --- PPO intent top-3 + visible Counter-Tactic readout ---
-        r = pygame.Rect(X, 348, W, 112)
+        # AI real-time strategy + cross-stage adaptation banner
+        r = pygame.Rect(X, 348, W, 116)
         self._card(out, r, "AI 实时策略 · 反制战术", C["indigo"])
-        tactic = tel.counter_tactic_label or "均衡立回观察"
-        tb = pygame.Rect(r.x + 10, r.y + 28, r.w - 20, 22)
-        t_col = C["vermilion"] if "0ms" in tactic else C["indigo"]
+        raw_tactic = tel.counter_tactic_label or "均衡立回观察"
+        tactic = wrap_cjk_text(raw_tactic, 12, r.w - 38, "ui", 1)[0]
+        tb = pygame.Rect(r.x + 10, r.y + 27, r.w - 20, 21)
+        t_col = C["vermilion"] if ("0ms" in raw_tactic or "习战" in raw_tactic or "习得" in raw_tactic) else C["indigo"]
         pygame.draw.rect(out, C["paper_panel"], tb, border_radius=3)
         pygame.draw.rect(out, t_col, (tb.x, tb.y, 5, tb.h), border_radius=2)
-        self.text(out, tactic, 12, C["ink_dark"], tb.center, "center", "ui", True)
+        self.text(out, tactic, 12, C["ink_dark"], (tb.x + 10, tb.centery), "midleft", "ui", True)
+
+        has_adapt = bool(
+            tel.boss_adapt_label
+            and tel.boss_habit_rounds > 0
+            and not raw_tactic.startswith("习得(")
+        )
+        if has_adapt:
+            ad_txt = wrap_cjk_text(f"习战: {tel.boss_adapt_label}", 11, r.w - 24, "ui", 1)[0]
+            self.text(out, ad_txt, 11, C["vermilion"], (r.x + 12, r.y + 52), "topleft", "ui", True)
+            ay0 = r.y + 70
+        else:
+            ay0 = r.y + 59
         ap = sorted(tel.action_probs, key=lambda p: -p[1])[:2]
         palette = [C["indigo"], C["ink_light"]]
         for k in range(2):
-            y = r.y + 58 + k * 24
+            y = ay0 + k * 21
             if k < len(ap):
                 lab, pv = ap[k]
                 self.text(out, str(lab), 12, C["ink_dark"], (r.x + 14, y + 7), "midleft", "ui", k == 0)
-                self._hbar(out, pygame.Rect(r.x + 116, y + 2, 126, 12), pv, palette[k], border=C["ink_light"])
+                self._hbar(out, pygame.Rect(r.x + 116, y + 2, 126, 11), pv, palette[k], border=C["ink_light"])
                 self.text(out, f"{int(round(pv * 100))}%", 12, C["ink_dark"], (r.right - 8, y + 7), "midright", "ui", True)
             else:
                 self.text(out, "等待决策…" if k == 0 else "—", 12, C["ink_light"], (r.x + 14, y + 7), "midleft")
-                self._hbar(out, pygame.Rect(r.x + 116, y + 2, 126, 12), 0.0, C["ink_light"], border=C["ink_light"])
+                self._hbar(out, pygame.Rect(r.x + 116, y + 2, 126, 11), 0.0, C["ink_light"], border=C["ink_light"])
 
-        # --- DDA slider ---
-        r = pygame.Rect(X, 468, W, 92)
+        # DDA slider
+        r = pygame.Rect(X, 472, W, 88)
         dda_title = "DDA 智能调难" if tel.deep_ai_active else "DDA 调难（PPO 对手时启用）"
         self._card(out, r, dda_title, C["ochre_gold"] if tel.deep_ai_active else C["ink_light"])
         ob = pygame.Rect(r.right - 62, r.y + 6, 52, 20)
         pygame.draw.rect(out, C["ink_dark"] if tel.dda_enabled else C["paper_card"], ob, border_radius=3)
         pygame.draw.rect(out, C["ink_dark"] if tel.dda_enabled else C["ink_light"], ob, 1, border_radius=3)
         self.text(out, "ON" if tel.dda_enabled else "OFF", 12, C["paper_card"] if tel.dda_enabled else C["ink_mid"], ob.center, "center", "ui", True)
-        track = pygame.Rect(r.x + 16, r.y + 44, r.w - 32, 10)
+        track = pygame.Rect(r.x + 16, r.y + 42, r.w - 32, 10)
         for xi in range(track.w):
             t = xi / max(1, track.w - 1)
             col = mix(C["hp_green"], C["hp_red"], t)
@@ -2114,7 +2464,6 @@ class InkRenderer:
         self.text(out, "流派反制", 12, C["ink_mid"], (track.right, track.bottom + 6), "topright", "ui", True)
         self.text(out, tel.dda_label or "", 13, C["ink_dark"], (r.centerx, track.bottom + 6), "midtop", "ui", True)
 
-        # --- status chips ---
         y = 568
         chips2 = (("F1 观战", tel.spectator_mode), ("F2 透视", tel.debug_overlay), ("F3 慢放", tel.slow_motion))
         cx = X
@@ -2128,18 +2477,13 @@ class InkRenderer:
         fps_r = pygame.Rect(cx, y, 58, 24)
         fcol = C["hp_green"] if tel.fps >= 55 else C["dodge_gold"] if tel.fps >= 40 else C["hp_red"]
         pygame.draw.rect(out, C["paper_card"], fps_r, border_radius=3)
-        pygame.draw.rect(out, C["ink_wash"], fps_r, 1, border_radius=3)
-        self.text(out, f"{int(round(tel.fps))} FPS", 12, C["ink_mid"], fps_r.center, "center", "ui", True)
+        pygame.draw.rect(out, fcol, fps_r, 1, border_radius=3)
+        self.text(out, f"{int(round(tel.fps))} FPS", 12, C["ink_dark"], fps_r.center, "center", "ui", True)
 
-        # --- hotkey legend ---
         r = pygame.Rect(X, 600, W, 112)
         self._card(out, r, "操作 · 热键", C["ink_mid"])
-        lines = [
-            "左键 白白蓝三连/长按蓝蓄  右键 振刀",
-            "空格 蓄转闪  Q+左键 飞索  C 凝血  F 拆火",
-        ]
         yy = r.y + 28
-        for ln in lines:
+        for ln in ("左键 白白蓝三连/长按蓝蓄  右键 振刀", "空格 蓄转闪  Q+左键 飞索  C 凝血  F 拆火"):
             self.text(out, ln, 12, C["ink_mid"], (r.x + 12, yy), "topleft")
             yy += 17
         legend = "[1/2/3]AI [F1]观战 [F2]透视 [F3]慢放 [F4]DDA [R]重开 [ESC]暂停 [M]主页"
@@ -2163,13 +2507,10 @@ class InkRenderer:
         match = arena.match_over
         winner = arena.match_winner if match else arena.round_winner
         wname = "平局" if winner not in (0, 1) else self.NAMES[winner].split(" · ")[0] + " 胜"
-        dim = pygame.Surface((ARENA_WIDTH, ARENA_HEIGHT), pygame.SRCALPHA)
-        dim.fill((30, 26, 22, 70 if match else 34))
-        out.blit(dim, (0, 0))
-        w, h = (600, 424) if match else (460, 150)
+        out.blit(self._dim_match_surf if match else self._dim_round_surf, (0, 0))
+        w, h = (610, 434) if match else (460, 150)
         card = pygame.Rect(0, 0, w, h)
         card.center = (ARENA_WIDTH // 2, ARENA_HEIGHT // 2)
-        # shadow, paper, scroll rods
         pygame.draw.rect(out, (60, 50, 40), card.move(4, 6), border_radius=6)
         pygame.draw.rect(out, C["paper_card"], card, border_radius=6)
         pygame.draw.rect(out, C["ink_light"], card.inflate(-16, -16), 1)
@@ -2178,6 +2519,7 @@ class InkRenderer:
             pygame.draw.rect(out, C["ink_dark"], rod, border_radius=7)
             pygame.draw.rect(out, C["blue_tier2"], (rod.x, rod.y, 16, 14), border_radius=7)
             pygame.draw.rect(out, C["blue_tier2"], (rod.right - 16, rod.y, 16, 14), border_radius=7)
+
         s0, s1 = arena.scores
         wcol = C["p1_accent"] if winner == 0 else C["p2_accent"] if winner == 1 else C["ink_mid"]
         if not match:
@@ -2185,21 +2527,47 @@ class InkRenderer:
             self.text(out, f"BO3 比分  {s0} : {s1}", 24, C["ink_dark"], (card.centerx, card.y + 90), "center", "ui", True)
             self.text(out, "下一回合即将开始…", 14, C["ink_mid"], (card.centerx, card.y + 124), "center")
             return
-        self.text(out, "决战终局", 18, C["ink_mid"], (card.centerx, card.y + 26), "center", "brush", True)
-        self.text(out, wname, 46, wcol, (card.centerx, card.y + 68), "center", "brush", True)
-        sc = pygame.Rect(0, 0, 160, 42)
+
+        is_showdown = tel.game_mode == GameMode.SHOWDOWN_PVE
+        is_dojo = tel.game_mode == GameMode.DOJO_TUTORIAL
+        is_campaign_clear = is_showdown and winner == 0 and tel.showdown_stage >= tel.showdown_total_stages
+        if is_showdown:
+            top_sub = "征神终章" if is_campaign_clear else f"征神第 {tel.showdown_stage}/{tel.showdown_total_stages} 关"
+            headline = "登顶落日武阁 · 通关!" if is_campaign_clear else ("折戟落日武阁" if winner != 0 else wname)
+            pill_txt = (
+                f"全破 {tel.showdown_total_stages}/{tel.showdown_total_stages} 关"
+                if is_campaign_clear
+                else f"首领 · {tel.showdown_boss_name}"
+            )
+            restart_lbl = "[R] 重开征神" if is_campaign_clear else "[R] 再战本关"
+        elif is_dojo:
+            top_sub = "武道试招"
+            headline = "四步试招已成"
+            pill_txt = "道场通关"
+            restart_lbl = "[R] 再练一遍"
+        else:
+            top_sub = "决战终局"
+            headline = wname
+            pill_txt = f"BO3  {s0} : {s1}"
+            restart_lbl = "[R] 再来一局"
+
+        self.text(out, top_sub, 17, C["ink_mid"], (card.centerx, card.y + 26), "center", "brush", True)
+        self.text(out, headline, 40 if is_campaign_clear else 44, wcol, (card.centerx, card.y + 68), "center", "brush", True)
+        pill_w = max(168, get_font(20, "ui", True).size(pill_txt)[0] + 40)
+        sc = pygame.Rect(0, 0, pill_w, 40)
         sc.center = (card.centerx, card.y + 122)
-        pygame.draw.rect(out, C["ink_dark"], sc, border_radius=21)
-        self.text(out, f"BO3  {s0} : {s1}", 23, C["paper_card"], sc.center, "center", "ui", True)
-        pygame.draw.line(out, C["ink_light"], (card.x + 36, card.y + 154), (card.right - 36, card.y + 154), 1)
+        pygame.draw.rect(out, C["ink_dark"], sc, border_radius=20)
+        self.text(out, pill_txt, 20, C["paper_card"], sc.center, "center", "ui", True)
+        pygame.draw.line(out, C["ink_light"], (card.x + 36, card.y + 152), (card.right - 36, card.y + 152), 1)
+
         rv = tel.latest_review
-        y = card.y + 164
+        y = card.y + 162
         footer_top = card.bottom - 62
         if tel.coach_status == "ready" and rv is not None:
             self.text(out, f"【{rv.title}】" if rv.title else "【武评】", 17, C["red_parry"], (card.x + 32, y), "topleft", "brush", True)
             y += 26
             for ln in self.wrap(rv.wuxia_comment, 15, card.w - 64, "brush", 3):
-                if y + 20 > footer_top - 44:
+                if y + 22 > footer_top - 44:
                     break
                 self.text(out, ln, 15, C["ink_dark"], (card.x + 32, y), "topleft", "brush")
                 y += 22
@@ -2207,23 +2575,26 @@ class InkRenderer:
             for tip in list(rv.tactical_tips)[:3]:
                 if y + 18 > footer_top - 4:
                     break
-                ln = self.wrap(tip, 13, card.w - 92, max_lines=1)[0]
+                wrapped = self.wrap(tip, 13, card.w - 92, "ui", max_lines=2)
                 pygame.draw.circle(out, C["red_parry"], (card.x + 40, y + 8), 3)
-                self.text(out, ln, 13, C["ink_mid"], (card.x + 52, y), "topleft")
-                y += 21
+                for ln in wrapped:
+                    if y + 18 > footer_top - 2:
+                        break
+                    self.text(out, ln, 13, C["ink_mid"], (card.x + 52, y), "topleft")
+                    y += 18
+                y += 3
         else:
             dots = "." * (1 + (self.frame // 14) % 3)
-            self.text(out, f"复盘推演中{dots}", 22, C["ink_mid"], (card.centerx, card.y + 236), "center", "brush", True)
-            self.text(out, "教练正在回看你的每一次出刀", 14, C["ink_light"], (card.centerx, card.y + 268), "center")
+            self.text(out, f"复盘推演中{dots}", 22, C["ink_mid"], (card.centerx, card.y + 238), "center", "brush", True)
+            self.text(out, "教练正在回看你的每一次出刀", 14, C["ink_light"], (card.centerx, card.y + 270), "center")
 
-        # Dedicated bottom action bar with 3 clickable pill buttons (ZERO overlap!)
         pygame.draw.line(out, C["ink_light"], (card.x + 36, footer_top), (card.right - 36, footer_top), 1)
         pygame.draw.rect(out, C["paper_panel"], RESULT_CARD_REPORT_BTN, border_radius=18)
         pygame.draw.rect(out, C["ink_dark"], RESULT_CARD_REPORT_BTN, 2, border_radius=18)
         self.text(out, "[H] 打开HTML战报", 13, C["ink_dark"], RESULT_CARD_REPORT_BTN.center, "center", "ui", True)
         pygame.draw.rect(out, C["p1_accent"], RESULT_CARD_RESTART_BTN, border_radius=18)
         pygame.draw.rect(out, C["ink_dark"], RESULT_CARD_RESTART_BTN, 2, border_radius=18)
-        self.text(out, "[R] 再来一局", 13, C["paper_card"], RESULT_CARD_RESTART_BTN.center, "center", "ui", True)
+        self.text(out, restart_lbl, 13, C["paper_card"], RESULT_CARD_RESTART_BTN.center, "center", "ui", True)
         pygame.draw.rect(out, C["paper_panel"], RESULT_CARD_MENU_BTN, border_radius=18)
         pygame.draw.rect(out, C["ink_dark"], RESULT_CARD_MENU_BTN, 2, border_radius=18)
         self.text(out, "[M] 返回主页", 13, C["ink_dark"], RESULT_CARD_MENU_BTN.center, "center", "ui", True)
