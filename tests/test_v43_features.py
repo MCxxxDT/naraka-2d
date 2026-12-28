@@ -118,3 +118,35 @@ def test_dojo_and_duel_isolated_from_tower_mode(tmp_path: Path) -> None:
     app.start_tower_mode(start_floor=10, keep_inventory=False)
     app.start_duel_mode()
     assert app.tower_mode is False and app.game_mode == GameMode.DUEL_1V1
+
+
+def test_loot_phase_clears_hitstop_execute_and_steps_projectiles(tmp_path: Path) -> None:
+    """Fix for frozen rings / blade_wave / focus_lines / stale 可处决! after Boss KO."""
+    app = GameApp(headless=True, seed=31)
+    app.showdown._save_path = tmp_path / "save.json"
+    app.start_tower_mode(start_floor=6, keep_inventory=False)
+    eng = app.engine
+    eng.hitstop_ticks = 7
+    eng.fighters[0].can_execute_ticks = 90
+    eng.fighters[1].awakened_ticks = 300
+    eng._spawn_projectile(eng.fighters[0], "blade_wave", 760.0, 30.0, 18, 68.0, 125.0)
+    eng.fighters[1].hp = 0.0
+    eng._check_round_end([])
+
+    assert eng.hitstop_ticks == 0
+    assert eng.fighters[0].can_execute_ticks == 0
+    assert eng.fighters[1].awakened_ticks == 0
+    assert len(eng._projectiles) == 0
+
+    # Enter loot_phase and fire a new blade_wave -> it moves & expires instead of freezing!
+    app._arena = eng.get_snapshot()
+    app.step_frame([])
+    assert eng.loot_phase is True
+    eng._spawn_projectile(eng.fighters[0], "blade_wave", 760.0, 30.0, 6, 68.0, 125.0)
+    start_x = eng._projectiles[0].x
+    eng.step(ActionCommand(), ActionCommand())
+    assert eng._projectiles[0].x > start_x
+    for _ in range(8):
+        eng.step(ActionCommand(), ActionCommand())
+    assert len(eng._projectiles) == 0
+

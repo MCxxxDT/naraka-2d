@@ -1217,7 +1217,9 @@ class InkRenderer:
         if snap_cam:
             self._reset_effects()
         self._last_tick = arena.tick
-        frozen = arena.hitstop_ticks > 0
+        frozen = (arena.hitstop_ticks > 0) and (not arena.match_over)
+        if arena.match_over or telemetry.tower_cleared_awaiting_exit:
+            self.focus = None
 
         # Smoothly animate the F2 AI-telemetry drawer (closed by default!)
         drawer_target = 1.0 if telemetry.debug_overlay else 0.0
@@ -1267,7 +1269,11 @@ class InkRenderer:
             self.world.blit(spr, (px - cx - spr.get_width() // 2, py - cy - spr.get_height() // 2))
 
         view_fighters = (_shift_fighter(arena.fighters[0], cx, cy), _shift_fighter(arena.fighters[1], cx, cy))
-        visible_ids = [i for i in range(2) if arena.fighters[i].floor == cur_floor]
+        visible_ids = [
+            i for i in range(2)
+            if arena.fighters[i].floor == cur_floor
+            and not (telemetry.tower_cleared_awaiting_exit and i == 1 and arena.fighters[1].state == FighterState.KO)
+        ]
         for i in visible_ids:
             hide_foe = i == 1 and arena.fighters[1].in_stealth and not telemetry.debug_overlay
             if not hide_foe:
@@ -3183,7 +3189,9 @@ class InkRenderer:
                     else:
                         pygame.draw.rect(out, (16, 18, 24), jr, border_radius=4)
                         pygame.draw.rect(out, (62, 66, 78), jr, 1, border_radius=4)
-                self.text(out, f"魂玉 {len(tel.equipped_jade_ids)}/6", 10, C["ink_mid"], (plate_x + 162, jy + 11), "midleft", "ui")
+                jp = pygame.Rect(plate_x + 156, jy + 2, 52, 18)
+                pygame.draw.rect(out, (14, 16, 24, 210), jp, border_radius=3)
+                self.text(out, f"魂玉 {len(tel.equipped_jade_ids)}/6", 10, C["ink_dark"], jp.center, "center", "ui", True)
 
             if f.max_aegis > 0.0:
                 af = f.aegis / max(1.0, f.max_aegis)
