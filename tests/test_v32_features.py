@@ -66,8 +66,9 @@ def test_cross_floor_pursuit_hesitation_prevents_instant_boss_teleport() -> None
     assert any(e.event_type == EventType.FLOOR_CHANGE and e.actor_id == 0 for e in evs)
 
     fsm = RuleFSMAgent(style="balanced", seed=21)
-    # Seed AI knowledge on 3F first, then observe player on 2F
+    # Seed AI knowledge on 3F right as player steps near the stairs, then observe player on 2F
     eng.fighters[0].floor = 3
+    eng.fighters[0].x, eng.fighters[0].y = stairs_3_to_2.x + 12.0, stairs_3_to_2.y
     snap_same = eng.get_snapshot()
     fsm.act(snap_same.fighters[1], snap_same.fighters[0], snap_same)
     eng.fighters[0].floor = 2

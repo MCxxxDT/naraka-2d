@@ -534,6 +534,10 @@ EVENT_TO_SOUND: Dict[EventType, str] = {
     EventType.FIREBALL_HIT: "fireball_hit",
     EventType.ICE_SHATTER: "ice_shatter",
     EventType.FROST_DASH: "dodge",
+    EventType.GROUND_GRAPPLE: "grapple_pillar",
+    EventType.WEAPON_DROP: "armor",
+    EventType.ITEM_PICKUP: "bloom_pickup",
+    EventType.WEAPON_SWAP: "ui_click",
 }
 
 

@@ -7,7 +7,8 @@ Every weapon preserves the 200ms Mathematical Fairness Theorem:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Tuple
+import random
+from typing import Dict, Optional, Tuple
 
 from blade_mind.core.config import (
     BLUE_1,
@@ -185,10 +186,114 @@ FIST_BLADE_SPEC = WeaponSpec(
     white_3_name="旋风勾拳",
 )
 
+@dataclass(frozen=True)
+class WeaponRaritySpec:
+    rarity_id: str
+    label_cn: str
+    tier_idx: int          # 0..5
+    dmg_mult: float
+    aegis_mult: float
+    color: Tuple[int, int, int]
+
+
+RARITY_CATALOG: Tuple[WeaponRaritySpec, ...] = (
+    WeaponRaritySpec("white", "凡", 0, 1.00, 1.00, (220, 224, 232)),
+    WeaponRaritySpec("green", "良", 1, 1.08, 1.06, (88, 206, 126)),
+    WeaponRaritySpec("blue", "精", 2, 1.16, 1.12, (68, 158, 255)),
+    WeaponRaritySpec("purple", "极", 3, 1.26, 1.22, (186, 108, 252)),
+    WeaponRaritySpec("gold", "神", 4, 1.38, 1.34, (255, 204, 72)),
+    WeaponRaritySpec("red", "仙", 5, 1.52, 1.48, (248, 72, 68)),
+)
+RARITY_BY_ID: Dict[str, WeaponRaritySpec] = {r.rarity_id: r for r in RARITY_CATALOG}
+DEFAULT_RARITY_ID: str = "white"
+
+
+def get_rarity_spec(rarity_id: str) -> WeaponRaritySpec:
+    return RARITY_BY_ID.get(rarity_id, RARITY_CATALOG[0])
+
+
+def roll_tower_rarity(tower_floor: int, rng: Optional[random.Random] = None) -> str:
+    """Scale dropped weapon rarity across Infinite Tower floors (white -> red)."""
+    r = (rng or random).random()
+    fl = max(1, int(tower_floor))
+    if fl <= 2:
+        return "white" if r < 0.45 else ("green" if r < 0.85 else "blue")
+    if fl <= 4:
+        return "green" if r < 0.30 else ("blue" if r < 0.78 else "purple")
+    if fl <= 7:
+        return "blue" if r < 0.25 else ("purple" if r < 0.70 else ("gold" if r < 0.94 else "red"))
+    if fl <= 11:
+        return "purple" if r < 0.32 else ("gold" if r < 0.78 else "red")
+    return "gold" if r < 0.50 else "red"
+
+
+# Unarmed (赤手空拳) fallback when parried & weapon physically dropped on the floor!
+UNARMED_SPEC = WeaponSpec(
+    weapon_id="unarmed",
+    name="赤手",
+    short_tag="拳",
+    archetype="空手格斗 · 速拾兵刃反击",
+    trait_name="失刃",
+    trait_desc="被振刀缴械后兵器掉落地面，按 [E] 拾回或按 [1/2] 切换副武器前仅能赤手挥拳（无蓝霸体）。",
+    accent=(168, 162, 156),
+    white_1=AttackSpec(
+        startup=9, active=4, recovery=14,
+        range_px=48.0, arc_deg=92.0, lunge_speed=90.0,
+        damage=18.0, hitstun=12, knockback_px=12.0,
+        is_blue=False, stamina_cost=4.0, aegis_damage=8.0,
+        cancel_start=11, cancel_end=22,
+    ),
+    white_2=AttackSpec(
+        startup=9, active=4, recovery=15,
+        range_px=50.0, arc_deg=96.0, lunge_speed=96.0,
+        damage=22.0, hitstun=13, knockback_px=16.0,
+        is_blue=False, stamina_cost=5.0, aegis_damage=10.0,
+        cancel_start=11, cancel_end=23,
+    ),
+    white_3=AttackSpec(
+        startup=11, active=5, recovery=18,
+        range_px=52.0, arc_deg=100.0, lunge_speed=108.0,
+        damage=26.0, hitstun=14, knockback_px=24.0,
+        is_blue=False, stamina_cost=6.0, aegis_damage=14.0,
+    ),
+    blue_1=AttackSpec(
+        startup=12, active=5, recovery=18,
+        range_px=50.0, arc_deg=96.0, lunge_speed=100.0,
+        damage=24.0, hitstun=14, knockback_px=20.0,
+        is_blue=False, stamina_cost=6.0, aegis_damage=12.0,
+    ),
+    blue_2=AttackSpec(
+        startup=12, active=5, recovery=20,
+        range_px=52.0, arc_deg=100.0, lunge_speed=110.0,
+        damage=28.0, hitstun=15, knockback_px=28.0,
+        is_blue=False, stamina_cost=6.0, aegis_damage=14.0,
+    ),
+    execution=AttackSpec(
+        startup=10, active=5, recovery=16,
+        range_px=72.0, arc_deg=110.0, lunge_speed=220.0,
+        damage=65.0, hitstun=20, knockback_px=60.0,
+        is_blue=False, aegis_damage=40.0,
+    ),
+    blue_1_name="直拳",
+    blue_2_name="重拳",
+    white_3_name="冲拳",
+)
+
+
 WEAPON_CATALOG: Tuple[WeaponSpec, ...] = (HENGDAO_SPEC, SPEAR_SPEC, FIST_BLADE_SPEC)
 WEAPONS_BY_ID: Dict[str, WeaponSpec] = {w.weapon_id: w for w in WEAPON_CATALOG}
 DEFAULT_WEAPON_ID: str = "hengdao"
 
 
 def get_weapon_spec(weapon_id: str) -> WeaponSpec:
+    if weapon_id == "unarmed":
+        return UNARMED_SPEC
     return WEAPONS_BY_ID.get(weapon_id, HENGDAO_SPEC)
+
+
+def get_weapon_display_name(weapon_id: str, rarity_id: str = "white") -> str:
+    if weapon_id == "unarmed":
+        return "赤手空拳"
+    rs = get_rarity_spec(rarity_id)
+    ws = get_weapon_spec(weapon_id)
+    return f"{rs.label_cn}·{ws.name}"

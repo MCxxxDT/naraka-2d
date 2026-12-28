@@ -92,6 +92,7 @@ class ScreenState(IntEnum):
     SOULJADE_PICK = 6
     SHOWDOWN_HUB = 7
     SHOWDOWN_PREP = 8
+    BACKPACK = 9
 
 
 class PlayerStyle(IntEnum):
@@ -144,6 +145,10 @@ class EventType(IntEnum):
     FIREBALL_HIT = 35
     ICE_SHATTER = 36
     FROST_DASH = 37
+    GROUND_GRAPPLE = 38
+    WEAPON_DROP = 39
+    ITEM_PICKUP = 40
+    WEAPON_SWAP = 41
 
 
 @dataclass(frozen=True)
@@ -155,6 +160,7 @@ class ActionCommand:
     world_move: Optional[Tuple[float, float]] = None
     aim_angle: Optional[float] = None
     grapple_target: Optional[Tuple[float, float]] = None  # Exact clicked world point for 2-step Q grapple
+    interact: bool = False                                # Official Naraka [E] interact key (portal / pickup)
 
 
 @dataclass(frozen=True)
@@ -186,6 +192,30 @@ class ProjectileSnapshot:
     life_ticks: int
     max_life: int
     facing: float
+
+
+@dataclass(frozen=True)
+class WeaponItemSnapshot:
+    """One carried weapon slot with authentic 6-tier rarity."""
+
+    weapon_id: str
+    rarity: str = "white"
+
+
+@dataclass(frozen=True)
+class GroundDropSnapshot:
+    """Interactive world pickup on the floor (dropped weapon / healing pill / grapple spool / medkit)."""
+
+    drop_id: int
+    kind: str           # "weapon" | "heal" | "grapple" | "medkit"
+    floor: int
+    x: float
+    y: float
+    weapon_id: str = ""
+    rarity: str = "white"
+    amount: int = 1
+    owner_id: int = -1  # >=0 if disarmed from that fighter
+    label: str = ""
 
 
 @dataclass(frozen=True)
@@ -283,6 +313,10 @@ class FighterSnapshot:
     frozen_ticks: int = 0           # 顾清寒 frozen solid statue lock
     tether_ticks: int = 0           # 宁红夜「赤练无明」active serpent-eye tether countdown
     tether_broken_ticks: int = 0    # Brief visual flash when LOS snaps the tether
+    # v4.0 disarm drop, unarmed combat & 6-tier weapon rarity
+    is_unarmed: bool = False
+    weapon_rarity: str = "white"
+    active_slot: int = 0
 
 
 @dataclass(frozen=True)
@@ -320,6 +354,9 @@ class ArenaSnapshot:
     shrines: Tuple[BladeShrineSnapshot, ...] = ()
     max_unlocked_floor: int = 5
     projectiles: Tuple[ProjectileSnapshot, ...] = ()
+    ground_drops: Tuple[GroundDropSnapshot, ...] = ()
+    interact_prompt: str = ""
+    interact_prompt_pos: Tuple[float, float] = (0.0, 0.0)
 
 
 @dataclass
@@ -434,3 +471,12 @@ class TelemetrySnapshot:
     dojo_ai_mode_label: str = ""
     dojo_hero_id: str = "ning_hongye"
     dojo_weapon_id: str = "hengdao"
+    # v4.0 Infinite Tower & Backpack telemetry
+    tower_mode: bool = False
+    tower_floor: int = 0
+    tower_cleared_awaiting_exit: bool = False
+    boss_vision_range: float = 430.0
+    boss_counter_tag: str = ""
+    boss_affix_label: str = ""
+    inventory_count: int = 0
+    interact_prompt: str = ""

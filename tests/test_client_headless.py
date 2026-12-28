@@ -210,7 +210,6 @@ def test_input_charge_dodge_cancel_and_instant_actions():
         (lambda: mouse(True, 3), CombatAction.PARRY),
         (lambda: key(True, pygame.K_LSHIFT), CombatAction.DODGE),
         (lambda: key(True, pygame.K_SPACE), CombatAction.DODGE),
-        (lambda: key(True, pygame.K_e), CombatAction.GRAPPLE_PILLAR),
         (lambda: key(True, pygame.K_f), CombatAction.BREAK_F),
         (lambda: key(True, pygame.K_v), CombatAction.ULTIMATE_V),
         (lambda: key(True, pygame.K_c), CombatAction.HEAL_C),

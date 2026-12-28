@@ -86,6 +86,7 @@ _SCANCODE_TO_KEY: Dict[int, int] = {
     getattr(pygame, "KSCAN_SPACE", 44): pygame.K_SPACE,
     getattr(pygame, "KSCAN_LSHIFT", 225): pygame.K_LSHIFT,
     getattr(pygame, "KSCAN_RSHIFT", 229): pygame.K_RSHIFT,
+    getattr(pygame, "KSCAN_0", 39): pygame.K_0,
     getattr(pygame, "KSCAN_1", 30): pygame.K_1,
     getattr(pygame, "KSCAN_2", 31): pygame.K_2,
     getattr(pygame, "KSCAN_3", 32): pygame.K_3,
@@ -94,6 +95,7 @@ _SCANCODE_TO_KEY: Dict[int, int] = {
     getattr(pygame, "KSCAN_F2", 59): pygame.K_F2,
     getattr(pygame, "KSCAN_F3", 60): pygame.K_F3,
     getattr(pygame, "KSCAN_F4", 61): pygame.K_F4,
+    getattr(pygame, "KSCAN_F8", 65): pygame.K_F8,
     getattr(pygame, "KSCAN_ESCAPE", 41): pygame.K_ESCAPE,
     getattr(pygame, "KSCAN_RETURN", 40): pygame.K_RETURN,
     getattr(pygame, "KSCAN_TAB", 43): pygame.K_TAB,
@@ -101,8 +103,8 @@ _SCANCODE_TO_KEY: Dict[int, int] = {
 
 _KNOWN_KEYS = (
     pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_TAB,
-    pygame.K_F1, pygame.K_F2, pygame.K_F3, pygame.K_F4,
-    pygame.K_r, pygame.K_h, pygame.K_v, pygame.K_f, pygame.K_g, pygame.K_t, pygame.K_q, pygame.K_e, pygame.K_c, pygame.K_m,
+    pygame.K_F1, pygame.K_F2, pygame.K_F3, pygame.K_F4, pygame.K_F8,
+    pygame.K_0, pygame.K_r, pygame.K_h, pygame.K_v, pygame.K_f, pygame.K_g, pygame.K_t, pygame.K_q, pygame.K_e, pygame.K_c, pygame.K_m,
 )
 
 
@@ -154,6 +156,9 @@ class UIFlags:
     toggle_pause: bool = False
     toggle_dojo_ai: bool = False
     dojo_refill: bool = False
+    toggle_backpack: bool = False
+    drop_weapon: bool = False
+    slot_key: Optional[int] = None
 
 
 class InputHandler:
@@ -343,6 +348,16 @@ class InputHandler:
                     flags.toggle_pause = True
                 elif k in _AI_KEYS:
                     flags.switch_ai = _AI_KEYS[k]
+                    if k in (pygame.K_1, pygame.K_KP1):
+                        flags.slot_key = 0
+                    elif k in (pygame.K_2, pygame.K_KP2):
+                        flags.slot_key = 1
+                elif k == pygame.K_TAB:
+                    flags.toggle_backpack = True
+                elif k == pygame.K_0:
+                    flags.drop_weapon = True
+                elif k == pygame.K_F8:
+                    flags.toggle_dojo_ai = True
                 elif k == pygame.K_F1:
                     flags.toggle_spectator = True
                 elif k == pygame.K_F2:
@@ -363,6 +378,7 @@ class InputHandler:
                     edge_f = True
                 elif k == pygame.K_g:
                     flags.toggle_dojo_ai = True
+                    flags.drop_weapon = True
                 elif k == pygame.K_t:
                     flags.dojo_refill = True
                 elif k == pygame.K_q:
@@ -370,7 +386,7 @@ class InputHandler:
                     if me is None or (me.grapple_charges > 0 and me.grapple_cd <= 0 and not me.grapple.active):
                         self.grapple_aiming = True  # step 1: enter aim mode (never fires immediately)
                 elif k == pygame.K_e:
-                    edge_e = True
+                    edge_e = True  # Official Naraka [E] interact (pick up weapon/loot or enter portal!)
                 elif k in _HEAL_KEYS:
                     edge_c = True
                 elif k in _DODGE_KEYS:
@@ -522,10 +538,6 @@ class InputHandler:
             combat = CombatAction.GRAPPLE_ENEMY
             combat_target = grapple_fire
             self._buffer(combat, ttl=10, target=grapple_fire)
-        elif edge_e:
-            combat = CombatAction.GRAPPLE_PILLAR
-            self.grapple_aiming = False
-            self._buffer(combat, ttl=10)
         elif edge_c:
             combat = CombatAction.HEAL_C
             self._buffer(combat, ttl=10)
@@ -571,6 +583,7 @@ class InputHandler:
             world_move=wm,
             aim_angle=aim,
             grapple_target=combat_target if combat == CombatAction.GRAPPLE_ENEMY else None,
+            interact=edge_e,
         )
         return cmd, flags
 

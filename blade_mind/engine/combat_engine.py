@@ -58,6 +58,7 @@ from blade_mind.core.config import (
     HEAL_MAX_CHARGES,
     HEAL_MOVE_SPEED,
     HEAVY_HITSTOP_TICKS,
+    INTERACT_RADIUS_PX,
     MAX_DELAY_BUFFER_TICKS,
     MAX_HP,
     MAX_RAGE,
@@ -110,13 +111,19 @@ from blade_mind.core.types import (
     CombatEvent,
     EventType,
     FighterState,
+    GroundDropSnapshot,
     MoveDir,
     ProjectileSnapshot,
     RoundStats,
     SoulBloomSnapshot,
 )
 from blade_mind.core.heroes import DEFAULT_HERO_ID, get_hero_spec
-from blade_mind.core.weapons import DEFAULT_WEAPON_ID, get_weapon_spec
+from blade_mind.core.weapons import (
+    DEFAULT_RARITY_ID,
+    DEFAULT_WEAPON_ID,
+    get_weapon_display_name,
+    get_weapon_spec,
+)
 from blade_mind.core.world_map import (
     FLOOR_LAYOUTS,
     clamp_to_floor,
@@ -204,6 +211,34 @@ class _ProjectileState:
         )
 
 
+@dataclass
+class _GroundDropState:
+    drop_id: int
+    kind: str
+    floor: int
+    x: float
+    y: float
+    weapon_id: str = ""
+    rarity: str = "white"
+    amount: int = 1
+    owner_id: int = -1
+    label: str = ""
+
+    def snapshot(self) -> GroundDropSnapshot:
+        return GroundDropSnapshot(
+            drop_id=self.drop_id,
+            kind=self.kind,
+            floor=self.floor,
+            x=self.x,
+            y=self.y,
+            weapon_id=self.weapon_id,
+            rarity=self.rarity,
+            amount=self.amount,
+            owner_id=self.owner_id,
+            label=self.label,
+        )
+
+
 def _angle_diff(a: float, b: float) -> float:
     return (a - b + math.pi) % (2.0 * math.pi) - math.pi
 
@@ -234,17 +269,27 @@ class CombatEngine:
         self._max_unlocked_floor: int = len(FLOOR_LAYOUTS) - 1
         self._p1_hero_id: str = DEFAULT_HERO_ID
         self._p1_weapon_id: str = DEFAULT_WEAPON_ID
+        self._p1_weapon_rarity: str = DEFAULT_RARITY_ID
         self._p2_hero_id: str = "ji_canghai"
         self._p2_weapon_id: str = DEFAULT_WEAPON_ID
+        self._p2_weapon_rarity: str = DEFAULT_RARITY_ID
         self._p1_max_hp: float = MAX_HP
+        self._p1_start_hp: Optional[float] = None
+        self._p1_start_heals: Optional[int] = None
+        self._p1_start_grapples: Optional[int] = None
         self._p1_dmg_mult: float = 1.0
         self._p2_dmg_mult: float = 1.0
         self._p2_display_name: str = ""
+        self.require_interact_for_portal: bool = False
+        self.loot_phase: bool = False
+        self.on_pickup_weapon = None  # Optional callback(fighter_id, weapon_id, rarity, replaced_weapon)
 
         self._blooms: List[_SoulBloomState] = []
         self._shrines: List[_BladeShrineState] = []
         self._projectiles: List[_ProjectileState] = []
+        self._ground_drops: List[_GroundDropState] = []
         self._next_proj_id: int = 1
+        self._next_drop_id: int = 1
 
         self.tick: int = 0
         self.round_index: int = 1
@@ -278,6 +323,12 @@ class CombatEngine:
         p1_dmg_mult: float = 1.0,
         p2_dmg_mult: float = 1.0,
         p2_name: str = "",
+        p1_weapon_rarity: str = DEFAULT_RARITY_ID,
+        p2_weapon_rarity: str = DEFAULT_RARITY_ID,
+        p1_start_hp: Optional[float] = None,
+        p1_start_heals: Optional[int] = None,
+        p1_start_grapples: Optional[int] = None,
+        require_interact_for_portal: bool = False,
     ) -> ArenaSnapshot:
         self.seed = seed
         self._rng = random.Random(seed)
@@ -294,12 +345,18 @@ class CombatEngine:
         )
         self._p1_hero_id = p1_hero or DEFAULT_HERO_ID
         self._p1_weapon_id = p1_weapon or DEFAULT_WEAPON_ID
+        self._p1_weapon_rarity = p1_weapon_rarity or DEFAULT_RARITY_ID
         self._p2_hero_id = p2_hero or "ji_canghai"
         self._p2_weapon_id = p2_weapon or DEFAULT_WEAPON_ID
+        self._p2_weapon_rarity = p2_weapon_rarity or DEFAULT_RARITY_ID
         self._p1_max_hp = float(p1_max_hp)
+        self._p1_start_hp = p1_start_hp
+        self._p1_start_heals = p1_start_heals
+        self._p1_start_grapples = p1_start_grapples
         self._p1_dmg_mult = float(p1_dmg_mult)
         self._p2_dmg_mult = float(p2_dmg_mult)
         self._p2_display_name = str(p2_name).strip()
+        self.require_interact_for_portal = bool(require_interact_for_portal)
 
         self.tick = 0
         self.round_index = 1
@@ -351,14 +408,19 @@ class CombatEngine:
             p0[0], p0[1], SPAWN_FACINGS[0], floor=sf,
             max_hp=self._p1_max_hp, max_aegis=0.0, souljades=self._p1_souljades,
             hero_id=self._p1_hero_id, weapon_id=self._p1_weapon_id, base_dmg_mult=self._p1_dmg_mult,
+            weapon_rarity=self._p1_weapon_rarity, start_hp=self._p1_start_hp,
+            start_heal_charges=self._p1_start_heals, start_grapple_charges=self._p1_start_grapples,
         )
         self.fighters[1].reset_for_round(
             p1[0], p1[1], SPAWN_FACINGS[1], floor=sf,
             max_hp=self._boss_hp, max_aegis=self._boss_aegis,
             hero_id=self._p2_hero_id, weapon_id=self._p2_weapon_id, base_dmg_mult=self._p2_dmg_mult,
+            weapon_rarity=self._p2_weapon_rarity,
         )
         self._init_blooms()
         self._projectiles = []
+        self._ground_drops = []
+        self.loot_phase = False
         self.time_left_ticks = ROUND_TIME_LIMIT_TICKS
         self.hitstop_ticks = 0
         self.round_over = False
@@ -369,8 +431,77 @@ class CombatEngine:
         self.delay_buffer.reset(snap)
         return snap
 
+    def spawn_ground_drop(
+        self,
+        kind: str,
+        floor: int,
+        x: float,
+        y: float,
+        weapon_id: str = "",
+        rarity: str = "white",
+        amount: int = 1,
+        owner_id: int = -1,
+        label: str = "",
+    ) -> GroundDropSnapshot:
+        cx, cy = clamp_to_floor(x, y, FIGHTER_RADIUS + 14.0, floor)
+        if not label:
+            if kind == "weapon":
+                label = get_weapon_display_name(weapon_id, rarity)
+            elif kind == "heal":
+                label = f"凝血丸 x{amount}"
+            elif kind == "grapple":
+                label = f"飞索线轴 x{amount}"
+            elif kind == "medkit":
+                label = f"返魂药包 +{amount}HP"
+        st = _GroundDropState(
+            drop_id=self._next_drop_id,
+            kind=kind,
+            floor=int(floor),
+            x=cx,
+            y=cy,
+            weapon_id=weapon_id,
+            rarity=rarity,
+            amount=int(amount),
+            owner_id=int(owner_id),
+            label=label,
+        )
+        self._next_drop_id += 1
+        self._ground_drops.append(st)
+        return st.snapshot()
+
+    def _compute_p0_interact_prompt(self) -> Tuple[str, Tuple[float, float]]:
+        f = self.fighters[0]
+        if f.state == FighterState.KO:
+            return "", (0.0, 0.0)
+        best_d = 1e9
+        best_txt = ""
+        best_pos = (0.0, 0.0)
+        for d in self._ground_drops:
+            if d.floor != f.floor:
+                continue
+            dist = math.hypot(d.x - f.x, d.y - f.y)
+            if dist <= INTERACT_RADIUS_PX and dist < best_d:
+                best_d = dist
+                verb = "拾回" if (d.kind == "weapon" and d.owner_id == 0) else "拾取"
+                best_txt = f"[E] {verb} {d.label}"
+                best_pos = (d.x, d.y)
+        if best_txt:
+            return best_txt, best_pos
+        if self.multi_floor_enabled:
+            layout = get_floor_layout(f.floor)
+            for p in layout.portals:
+                if p.target_floor > self._max_unlocked_floor:
+                    continue
+                dist = math.hypot(p.x - f.x, p.y - f.y)
+                if dist <= p.radius + 28.0 and dist < best_d:
+                    best_d = dist
+                    best_txt = f"[E] {p.label}"
+                    best_pos = (p.x, p.y)
+        return best_txt, best_pos
+
     def get_snapshot(self) -> ArenaSnapshot:
         p0_layout = get_floor_layout(self.fighters[0].floor)
+        ip_txt, ip_pos = self._compute_p0_interact_prompt()
         return ArenaSnapshot(
             tick=self.tick,
             round_index=self.round_index,
@@ -388,6 +519,9 @@ class CombatEngine:
             shrines=tuple(sh.snapshot() for sh in self._shrines),
             max_unlocked_floor=self._max_unlocked_floor,
             projectiles=tuple(p.snapshot() for p in self._projectiles),
+            ground_drops=tuple(d.snapshot() for d in self._ground_drops),
+            interact_prompt=ip_txt,
+            interact_prompt_pos=ip_pos,
         )
 
     def _record_event(
@@ -525,6 +659,12 @@ class CombatEngine:
         self.tick += 1
 
         if self.match_over:
+            if self.loot_phase:
+                # Peaceful post-boss Tower floor: P0 can roam, loot drops [E], heal [4], and climb stairs [E]!
+                self._advance_state_and_apply_command(self.fighters[0], self.fighters[1], cmd0, events)
+                self._integrate_motion(self.fighters[0], self.fighters[1], cmd0, events)
+                self._resolve_collisions()
+                self._resolve_environment(events, (cmd0, ActionCommand()))
             snap = self.get_snapshot()
             self.delay_buffer.push(snap)
             return snap, events
@@ -638,8 +778,8 @@ class CombatEngine:
         # 4. Resolve per-floor collisions (fighter-fighter, pillars, walls, floor boundary)
         self._resolve_collisions()
 
-        # 5. Resolve portals (multi-floor transitions), stealth bamboo & Soul Bloom pickups
-        self._resolve_environment(events)
+        # 5. Resolve portals (multi-floor transitions), ground loot/weapon pickups & bamboo stealth
+        self._resolve_environment(events, cmds)
 
         # 6. Resolve AoE skills, projectiles & hero tethers (same floor only!)
         for i in (0, 1):
@@ -745,6 +885,10 @@ class CombatEngine:
         )
 
     def _enter_charging(self, f: Fighter, opp: Fighter, cmd: ActionCommand, events: List[CombatEvent]) -> None:
+        if f.is_unarmed:
+            # Bare-handed fighters cannot generate Blue Focus super-armor!
+            self._enter_attack(f, opp, cmd, FighterState.WHITE_1, get_weapon_spec("unarmed").white_1, 1, events)
+            return
         f.facing = self._desired_facing(f, opp, cmd)
         f.state = FighterState.CHARGING
         f.state_tick = 1
@@ -1529,10 +1673,26 @@ class CombatEngine:
             return
 
         if travel >= f.grapple_max_dist or f.state_tick >= f.state_duration:
-            f.grapple_kind = "retract"
-            f.grapple_retract_ticks = GRAPPLE_RETRACT_TICKS
-            f.grapple_cd = GRAPPLE_MISS_COOLDOWN_TICKS
-            self._record_event(events, EventType.GRAPPLE_MISS, f.fighter_id, x=new_x, y=new_y)
+            # Official Naraka feature: grapple hooks the FLOOR/GROUND directly!
+            if travel >= 28.0:
+                tx, ty = clamp_to_floor(new_x, new_y, FIGHTER_RADIUS, f.floor)
+                f.grapple_kind = "ground"
+                f.grapple_tip_x = tx
+                f.grapple_tip_y = ty
+                f.grapple_target_x = tx
+                f.grapple_target_y = ty
+                f.grapple_cd = GRAPPLE_COOLDOWN_TICKS
+                f.state = FighterState.GRAPPLE_PULL_PILLAR
+                f.state_tick = 0
+                f.state_duration = 40
+                if f.has_jade("feisuo"):
+                    f.post_grapple_blue_ticks = 180
+                self._record_event(events, EventType.GROUND_GRAPPLE, f.fighter_id, x=tx, y=ty)
+            else:
+                f.grapple_kind = "retract"
+                f.grapple_retract_ticks = GRAPPLE_RETRACT_TICKS
+                f.grapple_cd = GRAPPLE_MISS_COOLDOWN_TICKS
+                self._record_event(events, EventType.GRAPPLE_MISS, f.fighter_id, x=new_x, y=new_y)
 
     def _step_grapple_pull_pillar(self, f: Fighter) -> None:
         dx = f.grapple_target_x - f.x
@@ -1639,24 +1799,60 @@ class CombatEngine:
                     f.x, f.y = push_circle_out_of_rect(f.x, f.y, FIGHTER_RADIUS, w)
                 f.x, f.y = clamp_to_floor(f.x, f.y, FIGHTER_RADIUS, f.floor)
 
-    def _resolve_environment(self, events: List[CombatEvent]) -> None:
+    def _resolve_environment(self, events: List[CombatEvent], cmds: Tuple[ActionCommand, ActionCommand] = (ActionCommand(), ActionCommand())) -> None:
         for i in (0, 1):
             f = self.fighters[i]
             opp = self.fighters[1 - i]
             if f.state == FighterState.KO:
                 continue
 
+            want_interact = bool(cmds[i].interact)
+            # 0. Interactive [E] pickup of ground drops (disarmed weapons, boss loot, supplies!)
+            picked_drop = False
+            if want_interact and f.state in (FighterState.IDLE, FighterState.MOVE, FighterState.DODGE, FighterState.HITSTUN):
+                best_idx = -1
+                best_d = 1e9
+                for idx_d, d in enumerate(self._ground_drops):
+                    if d.floor != f.floor:
+                        continue
+                    dist = math.hypot(d.x - f.x, d.y - f.y)
+                    if dist <= INTERACT_RADIUS_PX and dist < best_d:
+                        best_d = dist
+                        best_idx = idx_d
+                if best_idx >= 0:
+                    d = self._ground_drops.pop(best_idx)
+                    picked_drop = True
+                    if d.kind == "weapon":
+                        prev_w = f.weapon_id if not f.is_unarmed else ""
+                        prev_r = f.weapon_rarity
+                        f.weapon_id = d.weapon_id
+                        f.weapon_rarity = d.rarity
+                        f.is_unarmed = False
+                        if self.on_pickup_weapon is not None:
+                            self.on_pickup_weapon(f.fighter_id, d.weapon_id, d.rarity, (prev_w, prev_r) if prev_w else None)
+                    elif d.kind == "heal":
+                        f.heal_charges = min(6, f.heal_charges + d.amount)
+                    elif d.kind == "grapple":
+                        f.grapple_charges = min(f.grapple_max_charges + 2, f.grapple_charges + d.amount)
+                    elif d.kind == "medkit":
+                        f.heal(float(d.amount))
+                    self._record_event(events, EventType.ITEM_PICKUP, f.fighter_id, x=d.x, y=d.y, detail=d.label, floor=f.floor)
+
             # 1. Floor portals (door / spiral stairs / cloud ladder / window drop)
+            # In interactive play (`require_interact_for_portal=True`), requires [E] press!
+            portal_trigger_ok = (want_interact and not picked_drop) if self.require_interact_for_portal else True
             if (
-                self.multi_floor_enabled
+                portal_trigger_ok
+                and self.multi_floor_enabled
                 and f.floor_cd <= 0
                 and f.state in (FighterState.IDLE, FighterState.MOVE, FighterState.DODGE)
             ):
                 layout = get_floor_layout(f.floor)
+                rad_pad = 28.0 if self.require_interact_for_portal else 0.0
                 for p in layout.portals:
                     if p.target_floor > self._max_unlocked_floor:
                         continue  # Locked higher floor until Showdown stage is cleared!
-                    if math.hypot(f.x - p.x, f.y - p.y) <= p.radius:
+                    if math.hypot(f.x - p.x, f.y - p.y) <= p.radius + rad_pad:
                         old_floor = f.floor
                         f.floor = p.target_floor
                         f.x, f.y = p.dest_x, p.dest_y
@@ -2068,9 +2264,24 @@ class CombatEngine:
         if att.has_hit_current_swing or dfn.state == FighterState.KO or dfn.iframe_ticks > 0:
             return
 
-        # 1. Blue attack (BLUE_1 / BLUE_2 / WHITE_3) vs Active Parry -> PARRY_SUCCESS!
+        # 1. Blue attack (BLUE_1 / BLUE_2 / WHITE_3) vs Active Parry -> PARRY_SUCCESS + TRUE DISARM DROP!
         if spec.is_blue and dfn.state == FighterState.PARRY and dfn.parry_active and self._can_parry_angle(dfn, att):
             att.has_hit_current_swing = True
+            dropped_info = ""
+            if not att.is_unarmed:
+                # Physically drop attacker's weapon onto the floor — bare-handed until picked up with [E]!
+                ang_drop = math.atan2(att.y - dfn.y, att.x - dfn.x) + 0.55
+                dx_d = att.x + math.cos(ang_drop) * 76.0
+                dy_d = att.y + math.sin(ang_drop) * 76.0
+                lbl = get_weapon_display_name(att.weapon_id, att.weapon_rarity)
+                self.spawn_ground_drop(
+                    kind="weapon", floor=att.floor, x=dx_d, y=dy_d,
+                    weapon_id=att.weapon_id, rarity=att.weapon_rarity,
+                    owner_id=att.fighter_id, label=lbl,
+                )
+                att.is_unarmed = True
+                att.weapon_id = "unarmed"
+                dropped_info = lbl
             self._enter_disarmed(att)
             att.add_rage(RAGE_ON_BEING_PARRIED)
 
@@ -2084,6 +2295,8 @@ class CombatEngine:
             self.hitstop_ticks = max(self.hitstop_ticks, PARRY_HITSTOP_TICKS)
             mid_x, mid_y = (att.x + dfn.x) * 0.5, (att.y + dfn.y) * 0.5
             self._record_event(events, EventType.PARRY_SUCCESS, dfn.fighter_id, target_id=att.fighter_id, x=mid_x, y=mid_y)
+            if dropped_info:
+                self._record_event(events, EventType.WEAPON_DROP, att.fighter_id, x=dx_d, y=dy_d, detail=dropped_info)
 
             # Showdown Aegis huge shatter on Parry!
             if att.max_aegis > 0 and att.aegis > 0:

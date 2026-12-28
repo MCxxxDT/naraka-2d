@@ -1,0 +1,216 @@
+"""Infinite Tower (无尽征神塔) & Player Backpack / Inventory (zero pygame!).
+
+Rotates 8 distinct Sunset Pavilion architectural themes infinitely (`theme = (floor-1) % 8`)
+with escalating Boss stats, 6-tier weapon rarity drops, unique ranged/melee/control boss
+archetypes, persistent Tower HP & supplies, and silent background counter-adaptation.
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+
+from blade_mind.ai.boss_trainer import BossCounterPlan
+from blade_mind.core.types import WeaponItemSnapshot
+from blade_mind.core.weapons import (
+    DEFAULT_RARITY_ID,
+    DEFAULT_WEAPON_ID,
+    WEAPON_CATALOG,
+    get_weapon_display_name,
+    roll_tower_rarity,
+)
+from blade_mind.core.world_map import NUM_FLOORS
+
+MAX_BAG_WEAPONS: int = 8
+
+
+@dataclass
+class WeaponItem:
+    weapon_id: str
+    rarity: str = DEFAULT_RARITY_ID
+
+    @property
+    def display_name(self) -> str:
+        return get_weapon_display_name(self.weapon_id, self.rarity)
+
+    def snapshot(self) -> WeaponItemSnapshot:
+        return WeaponItemSnapshot(weapon_id=self.weapon_id, rarity=self.rarity)
+
+
+@dataclass
+class PlayerInventory:
+    """Official-style 2-slot equipped weapons ([1]/[2]) + reserve backpack ([Tab])."""
+
+    slots: List[Optional[WeaponItem]] = field(default_factory=lambda: [WeaponItem("hengdao", "white"), None])
+    active_slot: int = 0
+    bag: List[WeaponItem] = field(default_factory=list)
+    heal_pills: int = 2
+    grapple_spools: int = 3
+
+    def reset_for_tower(self, start_weapon_id: str = DEFAULT_WEAPON_ID, start_rarity: str = "white") -> None:
+        self.slots = [WeaponItem(start_weapon_id or DEFAULT_WEAPON_ID, start_rarity or "white"), None]
+        self.active_slot = 0
+        self.bag = []
+        self.heal_pills = 2
+        self.grapple_spools = 3
+
+    @property
+    def active_weapon(self) -> Optional[WeaponItem]:
+        return self.slots[self.active_slot] if 0 <= self.active_slot < 2 else None
+
+    @property
+    def total_items(self) -> int:
+        cnt = sum(1 for s in self.slots if s is not None) + len(self.bag)
+        return cnt
+
+    def add_weapon(self, weapon_id: str, rarity: str = "white", auto_equip_empty: bool = True) -> str:
+        """Store picked-up weapon into an empty slot first, else into the reserve bag."""
+        item = WeaponItem(weapon_id=weapon_id, rarity=rarity)
+        if auto_equip_empty:
+            for idx in (0, 1):
+                if self.slots[idx] is None:
+                    self.slots[idx] = item
+                    return f"slot_{idx}"
+        if len(self.bag) < MAX_BAG_WEAPONS:
+            self.bag.append(item)
+            return "bag"
+        return "full"
+
+    def swap_slot(self, slot_idx: int) -> Optional[WeaponItem]:
+        if slot_idx not in (0, 1):
+            return None
+        if self.slots[slot_idx] is None:
+            return None
+        self.active_slot = slot_idx
+        return self.slots[slot_idx]
+
+    def equip_from_bag(self, bag_idx: int, slot_idx: Optional[int] = None) -> bool:
+        if not (0 <= bag_idx < len(self.bag)):
+            return False
+        target = self.active_slot if slot_idx is None else (0 if slot_idx == 0 else 1)
+        new_item = self.bag.pop(bag_idx)
+        old_item = self.slots[target]
+        self.slots[target] = new_item
+        if old_item is not None:
+            self.bag.append(old_item)
+        return True
+
+    def drop_from_bag(self, bag_idx: int) -> Optional[WeaponItem]:
+        if 0 <= bag_idx < len(self.bag):
+            return self.bag.pop(bag_idx)
+        return None
+
+    def drop_active_weapon(self) -> Optional[WeaponItem]:
+        cur = self.slots[self.active_slot]
+        self.slots[self.active_slot] = None
+        return cur
+
+
+@dataclass(frozen=True)
+class TowerBossSpec:
+    tower_floor: int
+    theme_floor_id: int       # 0..7 rotating across 8 architectural environments
+    boss_name: str
+    archetype_tag: str
+    ai_preset: str
+    boss_hero_id: str
+    boss_weapon_id: str
+    boss_rarity: str
+    boss_hp: float
+    boss_aegis: float
+    boss_dmg_mult: float
+    vision_range: float
+    affix_label: str = ""
+
+
+_BOSS_TEMPLATES: Tuple[Tuple[str, str, str, str, str, float], ...] = (
+    # (name, archetype_tag, ai_preset, hero_id, weapon_id, vision_range)
+    ("铁竹武师", "近战蓝蓄", "blue_gamble", "ji_canghai", "hengdao", 410.0),
+    ("白影护法", "闯步狂压", "white_rush", "ning_hongye", "fist_blade", 430.0),
+    ("玄冥宗师", "防反控场", "parry_turtle", "gu_qinghan", "spear", 440.0),
+    ("青霜刺客", "寒霜封禁", "feint_master", "gu_qinghan", "hengdao", 450.0),
+    ("赤焰炮手", "远程火球", "balanced", "ji_canghai", "spear", 470.0),
+    ("蛇瞳执事", "锁链封印", "ppo", "ning_hongye", "hengdao", 460.0),
+    ("霜渊守卫", "冰茧反制", "parry_turtle", "gu_qinghan", "fist_blade", 445.0),
+    ("熔炉督军", "灼烧重兵", "blue_gamble", "ji_canghai", "spear", 465.0),
+)
+
+_AFFIXES: Tuple[Tuple[str, float, float, float], ...] = (
+    # (label, hp_mult, aegis_mult, dmg_mult)
+    ("狂暴·攻+12%", 1.00, 1.00, 1.12),
+    ("铁壁·罡+25%", 1.04, 1.25, 1.00),
+    ("巨灵·血+18%", 1.18, 1.05, 1.04),
+    ("嗜血·攻+18%", 1.06, 1.08, 1.18),
+)
+
+
+def build_tower_floor_boss(
+    tower_floor: int,
+    counter_plan: Optional[BossCounterPlan] = None,
+) -> TowerBossSpec:
+    """Generate an escalating Boss for ANY floor `1..∞` cycling 8 environments."""
+    fl = max(1, int(tower_floor))
+    theme_id = (fl - 1) % NUM_FLOORS
+    tpl_idx = (fl - 1) % len(_BOSS_TEMPLATES)
+    cycle = (fl - 1) // len(_BOSS_TEMPLATES)
+    name, arch, preset, hero_id, wp_id, vis = _BOSS_TEMPLATES[tpl_idx]
+
+    # Starting on Floor 4+, bosses actively adopt the counter-plan learned from player habits!
+    if counter_plan is not None and counter_plan.rounds_trained >= 2 and fl >= 4:
+        if fl % 2 == 0:
+            hero_id = counter_plan.recommended_hero
+        wp_id = counter_plan.recommended_weapon
+
+    # Rarity escalates smoothly across the 6 Naraka tiers (white -> red)
+    if fl <= 1:
+        rarity = "white"
+    elif fl <= 3:
+        rarity = "green"
+    elif fl <= 5:
+        rarity = "blue"
+    elif fl <= 8:
+        rarity = "purple"
+    elif fl <= 12:
+        rarity = "gold"
+    else:
+        rarity = "red"
+
+    base_hp = 780.0 + (fl - 1) * 95.0
+    base_aegis = 210.0 + (fl - 1) * 38.0
+    dmg_mult = 1.0 + max(0, fl - 2) * 0.04
+    affix_label = ""
+    if fl >= 7:
+        aff = _AFFIXES[(fl + cycle) % len(_AFFIXES)]
+        affix_label = aff[0]
+        base_hp *= aff[1]
+        base_aegis *= aff[2]
+        dmg_mult *= aff[3]
+    if cycle > 0:
+        name = f"{name}·{cycle + 1}重"
+
+    return TowerBossSpec(
+        tower_floor=fl,
+        theme_floor_id=theme_id,
+        boss_name=name,
+        archetype_tag=arch,
+        ai_preset=preset,
+        boss_hero_id=hero_id,
+        boss_weapon_id=wp_id,
+        boss_rarity=rarity,
+        boss_hp=round(base_hp, 0),
+        boss_aegis=round(base_aegis, 0),
+        boss_dmg_mult=round(dmg_mult, 3),
+        vision_range=min(500.0, vis + cycle * 15.0),
+        affix_label=affix_label,
+    )
+
+
+def roll_boss_loot(tower_floor: int, rng: Optional[random.Random] = None) -> Tuple[str, str, int, int]:
+    """Return (drop_weapon_id, drop_rarity, heal_pills, grapple_spools) after Boss defeat."""
+    rr = rng or random
+    w_id = rr.choice(WEAPON_CATALOG).weapon_id
+    rar = roll_tower_rarity(tower_floor, rr)
+    pills = 1 if rr.random() < 0.72 else 2
+    spools = 2 if rr.random() < 0.75 else 3
+    return (w_id, rar, pills, spools)

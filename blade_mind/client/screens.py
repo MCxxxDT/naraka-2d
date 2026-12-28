@@ -18,9 +18,17 @@ from blade_mind.client.renderer import draw_hero_portrait, get_font, wrap_cjk_te
 from blade_mind.core.config import COLOR_PALETTE, WINDOW_HEIGHT, WINDOW_WIDTH, resolve_project_path
 from blade_mind.core.heroes import DEFAULT_HERO_ID, HERO_CATALOG, get_hero_spec
 from blade_mind.core.types import AIMode, GameMode, ScreenState, SouljadeSpec
-from blade_mind.core.weapons import DEFAULT_WEAPON_ID, WEAPON_CATALOG, get_weapon_spec
+from blade_mind.core.weapons import (
+    DEFAULT_WEAPON_ID,
+    RARITY_CATALOG,
+    WEAPON_CATALOG,
+    get_rarity_spec,
+    get_weapon_display_name,
+    get_weapon_spec,
+)
 from blade_mind.core.world_map import FLOOR_LAYOUTS, NUM_FLOORS
 from blade_mind.engine.showdown import SHOWDOWN_STAGES, SOULJADE_CATALOG, ShowdownCampaign
+from blade_mind.engine.tower import PlayerInventory
 
 C = COLOR_PALETTE
 
@@ -361,6 +369,9 @@ class GameScreens:
                 elif state in (ScreenState.CODEX, ScreenState.SETTINGS):
                     if k == pygame.K_ESCAPE:
                         return MenuAction("back_prev")
+                elif state == ScreenState.BACKPACK:
+                    if k in (pygame.K_TAB, pygame.K_ESCAPE):
+                        return MenuAction("resume")
                 elif state == ScreenState.PAUSE:
                     if k == pygame.K_ESCAPE:
                         return MenuAction("resume")
@@ -448,6 +459,10 @@ class GameScreens:
         selected_weapon_id: str = DEFAULT_WEAPON_ID,
         xp_gained: int = 0,
         leveled_up: int = 0,
+        inventory: Optional[PlayerInventory] = None,
+        heal_charges: int = 0,
+        grapple_charges: int = 0,
+        tower_floor: int = 1,
     ) -> None:
         self._frame += 1
         self._buttons = []
@@ -467,6 +482,8 @@ class GameScreens:
             self._render_settings(screen)
         elif state == ScreenState.PAUSE:
             self._render_pause_overlay(screen, sound_enabled=sound_enabled, game_mode=game_mode)
+        elif state == ScreenState.BACKPACK:
+            self._render_backpack(screen, inventory, owned_jades, heal_charges=heal_charges, grapple_charges=grapple_charges, tower_floor=tower_floor)
         elif state == ScreenState.SOULJADE_PICK:
             self._render_souljade_pick(
                 screen, souljade_choices, cleared_stage_title, next_stage_title, owned_jades,
@@ -504,9 +521,9 @@ class GameScreens:
 
         # Primary unboxed calligraphy menu items
         primary_items = (
-            ("征神之路", "英雄兵器 · 六关等级养成", "1", "open_showdown_hub"),
-            ("论剑台", "三档 AI 对照 · 自由选图", "2", "open_duel_setup"),
-            ("武道试招", "四步核心博弈教学", "3", "start_dojo"),
+            ("无尽征神塔", "八境轮回 · 掉落背包 · 首领针对", "1", "open_showdown_hub"),
+            ("论剑台", "三档 AI 对照 · 八大地图", "2", "open_duel_setup"),
+            ("武道试招", "自由木桩 · 四步教学", "3", "start_dojo"),
         )
         y = 278
         for idx, (label, sub, hk, act) in enumerate(primary_items):
@@ -573,12 +590,12 @@ class GameScreens:
         # Quiet bottom whisper bar
         self._draw_text(
             screen,
-            "WASD 走位   ·   左键 连斩/蓝蓄   ·   右键 红振   ·   空格 蓄转闪   ·   Q+左键 飞索   ·   F2 AI透视抽屉",
-            12, (152, 146, 136), (x0, WINDOW_HEIGHT - 34), "topleft", "ui", False,
+            "WASD 走位 · 左键/右键 攻防 · Shift/空格 闪避 · Q+左键 飞索钩地 · E 交互拾取 · Tab 背包 · 1/2 切兵 · 4 凝血",
+            11, (152, 146, 136), (x0, WINDOW_HEIGHT - 34), "topleft", "ui", False,
         )
         self._draw_text(
             screen,
-            "BLADE-MIND v3.2",
+            "BLADE-MIND v4.0",
             12, (118, 114, 108), (WINDOW_WIDTH - 28, WINDOW_HEIGHT - 34), "topright", "ui", True,
         )
 
@@ -692,9 +709,10 @@ class GameScreens:
             self._draw_text(screen, jade_line, 11, C["ochre_gold"], (52, 588), "topleft", "ui", True)
 
         self._reg_btn(screen, pygame.Rect(52, 634, 196, 46), "返回主页 [ESC]", "back_menu", font_size=15)
+        self._reg_btn(screen, pygame.Rect(WINDOW_WIDTH // 2 - 148, 634, 296, 46), "进入无尽征神塔（八境爬塔）", "start_tower", {"floor": 1}, primary=True, font_size=16)
         sel_cur = max(0, min(len(SHOWDOWN_STAGES) - 1, self.selected_stage_idx))
-        btn_lbl = f"整备第 {sel_cur + 1} 关 [Enter]" if camp.can_enter_stage(sel_cur) else "进入当前关整备 [Enter]"
-        self._reg_btn(screen, pygame.Rect(WINDOW_WIDTH - 296, 634, 244, 46), btn_lbl, "open_showdown_prep", {"stage_idx": -1}, primary=True, font_size=16)
+        btn_lbl = f"剧情第 {sel_cur + 1} 关整备 [Enter]" if camp.can_enter_stage(sel_cur) else "进入当前关整备 [Enter]"
+        self._reg_btn(screen, pygame.Rect(WINDOW_WIDTH - 296, 634, 244, 46), btn_lbl, "open_showdown_prep", {"stage_idx": -1}, font_size=15)
 
     # ------------------------------------------------------------------
     # SHOWDOWN STEP 2: STAGE PREP (Boss Briefing + Hero & Weapon Cards!)
@@ -977,6 +995,98 @@ class GameScreens:
         self._reg_btn(screen, pygame.Rect(card.centerx - 108, card.bottom - 66, 216, 44), "保存并返回 [ESC]", "back_prev", primary=True)
 
     # ------------------------------------------------------------------
+    # BACKPACK OVERLAY (Official Naraka [Tab] Inventory: 2 Weapon Slots + Bag!)
+    # ------------------------------------------------------------------
+    def _render_backpack(
+        self,
+        screen: pygame.Surface,
+        inv: Optional[PlayerInventory],
+        owned_jades: Sequence[str],
+        heal_charges: int = 0,
+        grapple_charges: int = 0,
+        tower_floor: int = 1,
+    ) -> None:
+        if self._dim_cache is None:
+            self._dim_cache = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+            self._dim_cache.fill((10, 12, 18, 180))
+        screen.blit(self._dim_cache, (0, 0))
+        panel = pygame.Rect(0, 0, 960, 560)
+        panel.center = (WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2)
+        self._draw_glass_panel(screen, panel, alpha=236)
+
+        self._draw_text(screen, f"行囊背包 · 无尽塔第 {tower_floor} 层", 28, C["ink_dark"], (panel.x + 40, panel.y + 26), "topleft", "brush", True)
+        self._draw_text(screen, "[Tab / ESC] 关闭  ·  [1/2] 战中切兵  ·  [E] 拾取地面兵器与补给", 11, C["ink_mid"], (panel.right - 38, panel.y + 44), "midright", "ui")
+        pygame.draw.line(screen, C["ink_light"], (panel.x + 36, panel.y + 72), (panel.right - 36, panel.y + 72), 1)
+
+        if inv is None:
+            inv = PlayerInventory()
+
+        # Top row: 2 Equipped Weapon Slots
+        self._draw_text(screen, "已装备兵刃（按 1 / 2 实时切换）", 14, C["ochre_gold"], (panel.x + 42, panel.y + 88), "topleft", "ui", True)
+        for s_idx in (0, 1):
+            sr = pygame.Rect(panel.x + 42 + s_idx * 448, panel.y + 114, 428, 92)
+            item = inv.slots[s_idx]
+            active = inv.active_slot == s_idx
+            pygame.draw.rect(screen, (28, 32, 44), sr, border_radius=4)
+            if item is not None:
+                rs = get_rarity_spec(item.rarity)
+                ws = get_weapon_spec(item.weapon_id)
+                pygame.draw.rect(screen, rs.color if active else (96, 102, 118), sr, 2 if active else 1, border_radius=4)
+                em = pygame.Rect(sr.x + 14, sr.y + 18, 56, 56)
+                pygame.draw.rect(screen, (18, 22, 30), em, border_radius=4)
+                pygame.draw.rect(screen, rs.color, em, 2, border_radius=4)
+                self._draw_text(screen, ws.short_tag, 26, rs.color, em.center, "center", "brush", True)
+                self._draw_text(screen, f"[{s_idx + 1}] {item.display_name}", 20, rs.color, (sr.x + 84, sr.y + 16), "topleft", "brush", True)
+                self._draw_text(
+                    screen,
+                    f"攻击 ×{rs.dmg_mult:.2f} · 破罡 ×{rs.aegis_mult:.2f} · {ws.trait_name}",
+                    12, C["ink_mid"], (sr.x + 84, sr.y + 52), "topleft", "ui",
+                )
+                if active:
+                    self._reg_btn(screen, pygame.Rect(sr.right - 92, sr.y + 32, 78, 28), "当前手持", "noop_locked", selected=True, accent=rs.color, font_size=11)
+                else:
+                    self._reg_btn(screen, pygame.Rect(sr.right - 92, sr.y + 32, 78, 28), "切换手持", "bag_swap_slot", {"slot_idx": s_idx}, font_size=11)
+            else:
+                pygame.draw.rect(screen, (72, 76, 90), sr, 1, border_radius=4)
+                self._draw_text(screen, f"[{s_idx + 1}] 空兵器槽（拾取武器自动填充）", 14, C["ink_mid"], sr.center, "center", "ui")
+
+        # Consumables strip
+        sup_y = panel.y + 222
+        pygame.draw.rect(screen, (22, 26, 36), (panel.x + 42, sup_y, 876, 40), border_radius=4)
+        pygame.draw.rect(screen, (72, 78, 92), (panel.x + 42, sup_y, 876, 40), 1, border_radius=4)
+        self._draw_text(
+            screen,
+            f"战备补给：  凝血丸 [4/C] × {heal_charges}     ·     飞索线轴 [Q] × {grapple_charges}     ·     已集魂玉 {len(owned_jades)}/{len(SOULJADE_CATALOG)}",
+            13, C["ink_dark"], (panel.x + 62, sup_y + 20), "midleft", "ui", True,
+        )
+
+        # Reserve Bag Grid (up to 8 weapons)
+        self._draw_text(screen, f"备用行囊（{len(inv.bag)}/8 · 点击直接换装或丢弃至地面）", 14, C["ochre_gold"], (panel.x + 42, panel.y + 278), "topleft", "ui", True)
+        cols, bw, bh, gx, gy = 4, 210, 96, 12, 12
+        for bi in range(8):
+            row, col = divmod(bi, cols)
+            br = pygame.Rect(panel.x + 42 + col * (bw + gx), panel.y + 306 + row * (bh + gy), bw, bh)
+            pygame.draw.rect(screen, (24, 28, 38), br, border_radius=4)
+            if bi < len(inv.bag):
+                it = inv.bag[bi]
+                rs = get_rarity_spec(it.rarity)
+                pygame.draw.rect(screen, rs.color, br, 1, border_radius=4)
+                self._draw_text(screen, it.display_name, 16, rs.color, (br.x + 12, br.y + 12), "topleft", "brush", True)
+                self._draw_text(screen, f"攻 ×{rs.dmg_mult:.2f} · 罡 ×{rs.aegis_mult:.2f}", 11, C["ink_mid"], (br.x + 12, br.y + 38), "topleft", "ui")
+                self._reg_btn(screen, pygame.Rect(br.x + 10, br.bottom - 32, 92, 24), "装至主位", "bag_equip", {"bag_idx": bi, "slot_idx": 0}, accent=rs.color, font_size=11)
+                self._reg_btn(screen, pygame.Rect(br.right - 102, br.bottom - 32, 92, 24), "丢弃地面", "bag_drop", {"bag_idx": bi}, font_size=11)
+            else:
+                pygame.draw.rect(screen, (52, 56, 68), br, 1, border_radius=4)
+                self._draw_text(screen, "空位", 12, (88, 92, 106), br.center, "center", "ui")
+
+        # 6-tier rarity legend + close button
+        legend_x = panel.x + 42
+        for rs in RARITY_CATALOG:
+            self._draw_text(screen, f"■{rs.label_cn}×{rs.dmg_mult:.2f}", 11, rs.color, (legend_x, panel.bottom - 36), "midleft", "ui", True)
+            legend_x += 78
+        self._reg_btn(screen, pygame.Rect(panel.right - 198, panel.bottom - 48, 158, 34), "关闭背包 [Tab]", "resume", primary=True, font_size=14)
+
+    # ------------------------------------------------------------------
     # PAUSE OVERLAY
     # ------------------------------------------------------------------
     def _render_pause_overlay(
@@ -1028,6 +1138,10 @@ class GameScreens:
         boss_adapt_label: str = "",
         xp_gained: int = 0,
         leveled_up: int = 0,
+        inventory: Optional[PlayerInventory] = None,
+        heal_charges: int = 0,
+        grapple_charges: int = 0,
+        tower_floor: int = 1,
     ) -> None:
         screen.blit(self._get_sub_bg(), (0, 0))
         self._draw_ambient_fx(screen)

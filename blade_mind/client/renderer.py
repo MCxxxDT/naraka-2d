@@ -61,7 +61,13 @@ from blade_mind.core.config import (
 )
 from blade_mind.core.features import line_intersects_any_pillar
 from blade_mind.core.heroes import DEFAULT_HERO_ID, HERO_CATALOG, get_hero_spec
-from blade_mind.core.weapons import DEFAULT_WEAPON_ID, WEAPON_CATALOG, get_weapon_spec
+from blade_mind.core.weapons import (
+    DEFAULT_WEAPON_ID,
+    WEAPON_CATALOG,
+    get_rarity_spec,
+    get_weapon_display_name,
+    get_weapon_spec,
+)
 from blade_mind.core.types import (
     AIMode,
     ArenaSnapshot,
@@ -594,8 +600,12 @@ def _build_floor_canvas(floor: int) -> _FloorWorldCanvas:
             _paint_corridor_world(surf, layout, rect, ox, oy)
         elif floor == 4:
             _paint_yard_world(surf, layout, rect, ox, oy)
-        else:
+        elif floor == 5:
             _paint_terrace_world(surf, layout, rect, ox, oy)
+        elif floor == 6:
+            _paint_frost_world(surf, layout, rect, ox, oy)
+        else:
+            _paint_foundry_world(surf, layout, rect, ox, oy)
 
     # Small antique vermilion seal outside bottom-right arena boundary
     rx, ry = int(round(fx + fw - 44 + ox)), int(round(fy + fh - 44 + oy))
@@ -791,6 +801,36 @@ def _paint_terrace_world(surf: pygame.Surface, layout: FloorLayout, rect: pygame
         pygame.draw.arc(surf, (186, 134, 78), (ex - 14, rect.bottom + 8, 28, 24), math.pi, TAU, 4)
     pygame.draw.line(surf, (186, 134, 78), (ex0 - 96, rect.bottom + 20), (ex0 + 96, rect.bottom + 20), 3)
     _clouds(surf, pygame.Rect(0, rect.bottom - 10, surf.get_width(), 160), 6, 9, (62, 44, 52), 75)
+
+
+def _paint_frost_world(surf: pygame.Surface, layout: FloorLayout, rect: pygame.Rect, ox: int, oy: int) -> None:
+    """6F 霜渊古台 — glacial obsidian floor with frost-blue diamond sigil & icy screens."""
+    _lantern_pool(surf, rect.center, radius=420, color=(86, 178, 232), peak_a=38)
+    _shadow(surf, rect.inflate(16, 16), (10, 14), 175)
+    _paint_tiles(surf, rect, (32, 44, 62), (26, 36, 52), (16, 22, 34), seed=43, tile=56)
+    cx, cy = rect.center
+    dpts = [(cx, cy - 210), (cx + 250, cy), (cx, cy + 210), (cx - 250, cy)]
+    pygame.draw.polygon(surf, (118, 206, 242), dpts, 3)
+    pygame.draw.circle(surf, (164, 228, 252), (cx, cy), 110, 2)
+    _paint_beam_border(surf, rect, 14, (58, 92, 124))
+    for w in layout.walls:
+        _paint_wall_rect(surf, pygame.Rect(int(w.x + ox), int(w.y + oy), int(w.w), int(w.h)), w.label, "screen")
+
+
+def _paint_foundry_world(surf: pygame.Surface, layout: FloorLayout, rect: pygame.Rect, ox: int, oy: int) -> None:
+    """7F 赤炎熔炉 — dark basalt forge hall with glowing magma rings & ember light pools."""
+    _lantern_pool(surf, rect.center, radius=440, color=(238, 96, 32), peak_a=44)
+    _shadow(surf, rect.inflate(18, 18), (12, 16), 190)
+    _paint_tiles(surf, rect, (46, 32, 30), (38, 26, 24), (20, 14, 14), seed=61, tile=52)
+    cx, cy = rect.center
+    pygame.draw.circle(surf, (226, 112, 38), (cx, cy), 220, 4)
+    pygame.draw.circle(surf, (255, 168, 56), (cx, cy), 108, 2)
+    for k in range(6):
+        a = TAU * k / 6
+        pygame.draw.line(surf, (196, 78, 32), pol(cx, cy, a, 108), pol(cx, cy, a, 220), 2)
+    _paint_beam_border(surf, rect, 16, (92, 42, 32))
+    for w in layout.walls:
+        _paint_wall_rect(surf, pygame.Rect(int(w.x + ox), int(w.y + oy), int(w.w), int(w.h)), w.label, "parapet")
 
 
 def _get_floor_canvas(floor: int) -> _FloorWorldCanvas:
@@ -1213,6 +1253,7 @@ class InkRenderer:
         self._draw_floor_portals(self.world, floor_layout, arena, cx, cy)
         self._draw_soul_blooms(self.world, arena, cur_floor, cx, cy)
         self._draw_blade_shrines(self.world, arena, cur_floor, cx, cy)
+        self._draw_ground_drops(self.world, arena, cur_floor, cx, cy)
 
         pkind = floor_layout.pillar_kind
         for px, py, pr in floor_layout.pillars:
@@ -1288,7 +1329,16 @@ class InkRenderer:
             dx = int(WINDOW_WIDTH - DRAWER_W * self._drawer_slide)
             self._draw_ai_drawer(out, arena, telemetry, dx)
         self._draw_ai_toggle_pill(out, telemetry)
-        if arena.match_over or arena.round_over:
+        if arena.interact_prompt:
+            ipx, ipy = arena.interact_prompt_pos
+            sx = clamp(ipx - cx, 120, view_w - 120)
+            sy = clamp(ipy - cy - 42, 118, WINDOW_HEIGHT - 86)
+            tw = get_font(13, "ui", True).size(arena.interact_prompt)[0] + 22
+            pr = pygame.Rect(int(sx - tw // 2), int(sy - 13), tw, 26)
+            pygame.draw.rect(out, (16, 20, 28, 236), pr, border_radius=4)
+            pygame.draw.rect(out, C["blue_tier2"], pr, 2, border_radius=4)
+            self.text(out, arena.interact_prompt, 13, (255, 240, 198), pr.center, "center", "ui", True)
+        if (arena.match_over or arena.round_over) and not telemetry.tower_cleared_awaiting_exit:
             self._draw_result_card(out, arena, telemetry)
         return out
 
@@ -1339,7 +1389,8 @@ class InkRenderer:
             pygame.draw.circle(self.under, (*col, int(36 + 26 * pulse)), (int(sx), int(sy)), rad)
             pygame.draw.circle(self.under, (*col, 220), (int(sx), int(sy)), rad, 2)
             tag = f"敌方在此 · {p.label}" if leads_to_opp else p.label
-            self.text_outlined(surf, tag, 12, C["ink_dark"], C["obsidian"], (sx, sy - rad - 10), "center", "ui")
+            tag_y = sy + rad + 16 if sy < 140 else sy - rad - 10
+            self.text_outlined(surf, tag, 12, C["ink_dark"], C["obsidian"], (sx, tag_y), "center", "ui")
 
     def _draw_soul_blooms(self, surf: pygame.Surface, arena: ArenaSnapshot, cur_floor: int, cx: float, cy: float) -> None:
         pulse = 0.5 + 0.5 * math.sin(self.frame * 0.14)
@@ -1454,6 +1505,8 @@ class InkRenderer:
         if f.in_stealth and (idx == 0 or debug_overlay):
             lbl = "隐匿 · 敌方丢失视野" if idx == 0 else "隐匿中"
             self.text_outlined(surf, lbl, 12, (152, 238, 186), C["obsidian"], (f.x, f.y + 38), "center", "ui")
+        elif f.is_unarmed and f.state != FighterState.DISARMED:
+            self.text_outlined(surf, "赤手空拳 · [E]拾兵", 11, (255, 162, 146), C["obsidian"], (f.x, f.y + 38), "center", "ui")
         elif f.frozen_ticks > 0:
             self.text_outlined(surf, f"冰封! {f.frozen_ticks / TICK_RATE:.1f}s", 13, (176, 246, 255), (10, 32, 54), (f.x, f.y - 72), "center", "brush")
         elif f.ice_block_ticks > 0:
@@ -1810,10 +1863,24 @@ class InkRenderer:
             self.slashes.append(Slash((ox, oy), (tx, ty), 22, (148, 238, 255), 14))
             self.slashes.append(Slash((ox, oy), (tx, ty), 18, (240, 254, 255), 6))
             self._sparks((ox + tx) * 0.5, (oy + ty) * 0.5, 28, [(136, 232, 255), (238, 254, 255)], (3, 10))
-            if ev.target_id in (0, 1):
-                self._call("飞影冰封!", tx, ty - 60, (176, 248, 255), 48, (10, 30, 52), 72)
-                self.flash = ((124, 224, 255), 76.0)
-                self.shake = max(self.shake, 7.6)
+            self._call("飞影冰封!", tx, ty - 60, (176, 248, 255), 48, (10, 30, 52), 72)
+            self.flash = ((124, 224, 255), 76.0)
+            self.shake = max(self.shake, 7.6)
+        elif et == EventType.GROUND_GRAPPLE:
+            x, y = self._evpos(ev, arena)
+            self._ring(x, y, 6, 46, 12, C["grapple_cyan"], 3)
+            self._call("钩地!", x, y - 34, C["grapple_cyan"], 28, C["obsidian"], 36)
+        elif et == EventType.WEAPON_DROP:
+            x, y = self._evpos(ev, arena)
+            self._ring(x, y, 8, 72, 18, C["red_parry"], 5)
+            self._call(f"失刃! {ev.detail}", x, y - 52, (255, 138, 122), 34, C["obsidian"], 64)
+        elif et == EventType.ITEM_PICKUP:
+            x, y = self._evpos(ev, arena)
+            self._ring(x, y, 8, 56, 16, C["blue_tier2"], 4)
+            self._call(f"获得 {ev.detail}", x, y - 46, C["blue_tier2"], 30, C["obsidian"], 50)
+        elif et == EventType.WEAPON_SWAP:
+            x, y = self._fpos(arena, actor)
+            self._call(f"换兵 · {ev.detail}", x, y - 46, C["ink_dark"], 26, C["obsidian"], 36)
 
     # ----------------------------------------------------------- ambient & FX
     def _ambient(self, arena: ArenaSnapshot) -> None:
@@ -2238,7 +2305,7 @@ class InkRenderer:
         elif f.shrine_ticks > 0 and w_aura is None:
             w_aura = C["blue_tier2"]
             glow_w = 3
-        if st == FighterState.DISARMED or ko:
+        if st == FighterState.DISARMED or ko or f.is_unarmed:
             show = 0.0
 
         arm_col = skin if f.hero_id == "ji_canghai" else primary
@@ -2596,6 +2663,8 @@ class InkRenderer:
             pygame.draw.circle(o, (*lcol, 82), (int(px - cx), int(py - cy)), int(pr + 6), 1)
         for w in layout.walls:
             pygame.draw.rect(o, (*lcol, 110), (int(w.x - cx - 2), int(w.y - cy - 2), int(w.w + 4), int(w.h + 4)), 1)
+        # Draw Boss true vision range ring in F2 debug overlay!
+        dashed_circle(o, (242, 178, 86, 120), (b.x, b.y), int(telemetry.boss_vision_range), 2, 34, self.frame * 0.015)
 
         g_w = telemetry.ghost_fighter
         if g_w is None:
@@ -2763,6 +2832,38 @@ class InkRenderer:
             self.text(out, "[T] 满怒满血", 11, C["blue_tier2"], rr.center, "center", "ui", True)
             self.dojo_buttons.append((rr, "dojo_refill", {}))
 
+    def _draw_ground_drops(self, surf: pygame.Surface, arena: ArenaSnapshot, cur_floor: int, cx: float, cy: float) -> None:
+        """Render dropped weapons (6-tier rarity glow!) and supply pickups on the floor."""
+        pulse = 0.5 + 0.5 * math.sin(self.frame * 0.14)
+        for d in arena.ground_drops:
+            if d.floor != cur_floor:
+                continue
+            sx, sy = int(d.x - cx), int(d.y - cy)
+            if sx < -60 or sx > WINDOW_WIDTH + 60 or sy < -60 or sy > WINDOW_HEIGHT + 60:
+                continue
+            if d.kind == "weapon":
+                rs = get_rarity_spec(d.rarity)
+                col = rs.color
+                pygame.draw.circle(self.under, (*col, int(52 + 40 * pulse)), (sx, sy), int(22 + 4 * pulse))
+                pygame.draw.circle(self.under, (*col, 235), (sx, sy), 20, 2)
+                # Stylized crossed blade emblem
+                pygame.draw.line(surf, col, (sx - 10, sy + 10), (sx + 10, sy - 10), 4)
+                pygame.draw.line(surf, (255, 250, 240), (sx - 9, sy + 9), (sx + 9, sy - 9), 1)
+                self.text_outlined(surf, d.label, 11, col, C["obsidian"], (sx, sy + 26), "center", "ui", True)
+            elif d.kind == "heal":
+                pygame.draw.circle(surf, C["heal_jade"], (sx, sy), 11)
+                pygame.draw.circle(surf, (240, 255, 246), (sx, sy), 11, 2)
+                self.text_outlined(surf, d.label, 11, C["heal_jade"], C["obsidian"], (sx, sy + 22), "center", "ui")
+            elif d.kind == "grapple":
+                pygame.draw.circle(surf, C["grapple_cyan"], (sx, sy), 11, 3)
+                pygame.draw.circle(surf, (220, 255, 252), (sx, sy), 4)
+                self.text_outlined(surf, d.label, 11, C["grapple_cyan"], C["obsidian"], (sx, sy + 22), "center", "ui")
+            else:
+                pygame.draw.rect(surf, C["bloom_jade"], (sx - 10, sy - 10, 20, 20), border_radius=4)
+                pygame.draw.line(surf, (255, 255, 255), (sx - 5, sy), (sx + 5, sy), 2)
+                pygame.draw.line(surf, (255, 255, 255), (sx, sy - 5), (sx, sy + 5), 2)
+                self.text_outlined(surf, d.label, 11, C["bloom_jade"], C["obsidian"], (sx, sy + 22), "center", "ui")
+
     def _draw_minimap(
         self, out: pygame.Surface, arena: ArenaSnapshot, layout: FloorLayout,
         telemetry: TelemetrySnapshot, cx: float, cy: float, view_w: int,
@@ -2897,11 +2998,14 @@ class InkRenderer:
             bar_x = x0 + 48 if left else x0
             bar_w = w - 48
             if left:
-                disp_name = f"{tel.hero_name or hs.name} · {tel.weapon_name or ws.name}"
-                self.text(out, disp_name, 14, C["ink_dark"], (bar_x, 14), "topleft", "brush", True)
+                wlbl = "赤手" if f.is_unarmed else get_weapon_display_name(f.weapon_id, f.weapon_rarity)
+                wcol = C["ink_dark"] if f.is_unarmed else get_rarity_spec(f.weapon_rarity).color
+                disp_name = f"{tel.hero_name or hs.name} · {wlbl}"
+                self.text(out, disp_name, 14, wcol, (bar_x, 14), "topleft", "brush", True)
             else:
                 foe_title = tel.showdown_boss_name if (tel.game_mode == GameMode.SHOWDOWN_PVE and tel.showdown_boss_name) else hs.name
-                disp_name = f"{foe_title} · {ws.name}"
+                wlbl = "赤手" if f.is_unarmed else get_weapon_display_name(f.weapon_id, f.weapon_rarity)
+                disp_name = f"{foe_title} · {wlbl}"
                 self.text(out, disp_name, 14, (246, 152, 142), (x0 + w - 48, 14), "topright", "brush", True)
 
             if tel.game_mode == GameMode.DUEL_1V1:
@@ -2996,7 +3100,12 @@ class InkRenderer:
         pygame.draw.circle(out, C["vermilion"], (cx, 32), 20, 2 if secs <= 10 else 1)
         self.text(out, f"{secs}", 23, C["red_parry"] if secs <= 10 else C["ink_dark"], (cx, 31), "center", "brush", True)
         if tel.game_mode == GameMode.SHOWDOWN_PVE:
-            hdr_sub = f"征神第 {tel.showdown_stage}/{tel.showdown_total_stages} 关 · {tel.showdown_boss_name}"
+            if tel.tower_mode:
+                hdr_sub = f"无尽塔 第 {tel.tower_floor} 层 · {tel.showdown_boss_name}"
+                if tel.tower_cleared_awaiting_exit:
+                    hdr_sub += " (已破 · [E]拾宝登层)"
+            else:
+                hdr_sub = f"征神第 {tel.showdown_stage}/{tel.showdown_total_stages} 关 · {tel.showdown_boss_name}"
         elif tel.game_mode == GameMode.DOJO_TUTORIAL:
             hdr_sub = "武道试招 · 极速道场"
         else:
@@ -3004,7 +3113,7 @@ class InkRenderer:
         self.text_outlined(out, hdr_sub, 12, C["ink_dark"], C["obsidian"], (cx, 64), "center", "ui", True)
 
         p1_fl, p2_fl = arena.fighters[0].floor, arena.fighters[1].floor
-        fw, fgap = 42, 3
+        fw, fgap = (34, 2) if NUM_FLOORS >= 8 else (42, 3)
         fx0 = cx - (NUM_FLOORS * fw + (NUM_FLOORS - 1) * fgap) // 2
         for fid in range(NUM_FLOORS):
             fr = pygame.Rect(fx0 + fid * (fw + fgap), 77, fw, 20)
@@ -3066,7 +3175,7 @@ class InkRenderer:
                 pygame.draw.rect(out, C["vermilion"], pb, border_radius=3)
                 self.text(out, act_txt, 12, (252, 246, 236), pb.center, "center", "ui", True)
             else:
-                hint = "WASD 走位 · 左键 连斩/蓝蓄 · 右键 红振 · 空格 蓄转闪/闯步 · Q+左键 飞索 · ESC 暂停"
+                hint = "WASD 走位 · 左键 连斩/蓝蓄 · 右键 振刀 · Shift/空格 闪避 · Q+左键 飞索(可钩地) · E 交互拾取 · Tab 背包 · 1/2 切兵 · 4 凝血丸"
                 self.text_outlined(out, hint, 11, (164, 158, 148), C["obsidian"], (16, WINDOW_HEIGHT - 20), "midleft", "ui", False)
 
     def _draw_bar_dir(self, out, rect, frac, color, left, trail=None) -> None:
@@ -3123,6 +3232,8 @@ class InkRenderer:
             self.text(dr, f"{ms} ms", 30, C["ink_dark"], (badge.x + 16, badge.centery), "midleft", "ui", True)
             self.text(dr, "人类级反应延迟", 13, C["ink_mid"], (badge.right - 12, badge.centery), "midright", "ui", True)
         lbl_txt = wrap_cjk_text(tel.ai_label or "", 11, r.w - 24, "ui", 1)[0] if tel.ai_label else ""
+        if tel.boss_counter_tag:
+            lbl_txt = wrap_cjk_text(f"后台反制: {tel.boss_counter_tag}", 11, r.w - 24, "ui", 1)[0]
         self.text(dr, lbl_txt, 11, C["ink_mid"], (r.x + 12, r.bottom - 18), "topleft", "ui")
 
         # GRU / Cross-Stage Scouting

@@ -10,10 +10,10 @@
   <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-1c1c1e?style=flat-square">
   <img alt="pygame-ce" src="https://img.shields.io/badge/pygame--ce-2.x-b23426?style=flat-square">
   <img alt="PyTorch" src="https://img.shields.io/badge/PyTorch-CPU-2c4a6e?style=flat-square">
-  <img alt="Tests 88 passed" src="https://img.shields.io/badge/tests-88%20passed-4a7256?style=flat-square">
+  <img alt="Tests 92 passed" src="https://img.shields.io/badge/tests-92%20passed-4a7256?style=flat-square">
 </p>
 
-**永劫无间2D（BLADE-MIND v3.2）** 是一款 2D 武侠心理博弈游戏（高校《人工智能与游戏》期末课程项目），把《永劫无间》的核心机制——**宁红夜 / 季沧海 / 顾清寒** 三位英雄的标志性机制（`昆仑诀` 沉默掌波 / `赤练无明` 阴神之眼锁链断线眩晕、`燎原劲` 火球弹道 / `迅烈如火` 减 CD 火痕、`冰心诀` 玄冰护茧免伤净化 / `冰寒飞影` 2 段飞影剑冰封）、**横刀 / 长枪 / 拳刃** 三把中式神兵（含「曲步」「哪吒闹海 / 横扫千军」「闯步」）、竹林真隐匿、白刀、真·蓝霸体、红振刀、蓄转闪骗振——完整搬进大尺度六层「落日武阁」。对手 AI 不读你的指令：它看到的画面永远比真实战况晚 **200ms**，和人类玩家的反应延迟一致，所以它必须预判你的节奏，也真的能被你的蓄转闪或闯步骗到出振。
+**永劫无间2D（BLADE-MIND v4.0）** 是一款 2D 武侠心理博弈游戏（高校《人工智能与游戏》期末课程项目），新增 **无尽征神塔（8 套建筑主题无限轮换、持久化血量与补给、Boss 视野范围与不跨层透视、战后地面掉落与后台静默针对训练）**、**官方《永劫无间》PC 键位**（`E` 交互拾取/传送、`Tab` 背包、`1/2` 切兵、`4` 凝血丸、`Q+左键` 飞索可钩地面、`0/G` 丢弃武器）、**白绿蓝紫金红六阶武器品质**与**真·振刀掉落赤手空拳**机制，同时完整保留 200ms 公平延迟隔离与三档 AI 对照体系。
 
 ## 快速开始
 
@@ -31,7 +31,8 @@ uv pip install --python .venv\Scripts\python.exe torch --index-url https://downl
 仓库已附带训练好的 `models/ppo_fair_200ms.pt` 与 `models/gru_style.pt`，装完依赖即可直接开玩。
 
 ```powershell
-.venv\Scripts\python.exe main.py --mode showdown   # 直入征神之路六关闯关
+.venv\Scripts\python.exe main.py --mode tower      # 直入无尽征神塔（八境无限轮换）
+.venv\Scripts\python.exe main.py --mode showdown   # 直入剧情征神之路六关闯关
 .venv\Scripts\python.exe main.py --mode dojo       # 直入武道试招道场
 .venv\Scripts\python.exe main.py --mode duel --ai ppo --floor 3 --debug --spectator  # 观澜回廊 AI 观战 + 延迟虚影
 ```

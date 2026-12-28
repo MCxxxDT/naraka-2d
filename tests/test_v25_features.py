@@ -43,14 +43,14 @@ def test_spacious_arena_and_six_floor_topology() -> None:
     """Arena diameter must offer real dodge/spacing room and all 6 floors must be reachable."""
     assert ARENA_RADIUS >= 500.0
     assert (ARENA_RADIUS * 2.0) / WHITE_1.range_px >= 10.0
-    assert NUM_FLOORS == 6
+    assert NUM_FLOORS == 8
     assert len(SHOWDOWN_STAGES) == 6
     assert len(SOULJADE_CATALOG) == 9
 
-    # Walk full chain 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 0 and reverse portals via CombatEngine
+    # Walk full chain 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 0 via CombatEngine
     eng = CombatEngine(seed=101)
     eng.reset(seed=101, single_round=True, start_floor=0, multi_floor=True)
-    for cur in range(5):
+    for cur in range(7):
         nxt = cur + 1
         portal = find_portal_toward_floor(cur, nxt)
         assert portal is not None and portal.target_floor == nxt

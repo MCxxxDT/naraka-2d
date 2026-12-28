@@ -19,6 +19,7 @@ from blade_mind.core.config import (
     ACTION_REPEAT,
     ARENA_CENTER,
     ARENA_RADIUS,
+    BOSS_VISION_RANGE_PX,
     CHARGE_TIER1_TICKS,
     CHARGE_TIER2_TICKS,
     EXECUTION_TRIGGER_RANGE,
@@ -32,6 +33,7 @@ from blade_mind.core.features import (
     line_intersects_any_pillar,
     segment_circle_intersects,
 )
+from blade_mind.core.world_map import floor_los_blocked
 from blade_mind.core.types import (
     ActionCommand,
     ArenaSnapshot,
@@ -188,6 +190,7 @@ class RuleFSMAgent(BaseAgent):
         seed: Optional[int] = None,
         delay_ticks: int = FAIR_DELAY_TICKS,
         habit_profile: Optional[PlayerHabitProfile] = None,
+        vision_range: float = BOSS_VISION_RANGE_PX,
     ) -> None:
         if isinstance(style, PlayerStyle):
             style_key = _STYLE_ENUM_TO_NAME[style]
@@ -203,6 +206,8 @@ class RuleFSMAgent(BaseAgent):
         self._rng = np.random.default_rng(seed)
         self._is_dojo: bool = style_key in _DOJO_STYLES
         self._habit_profile: Optional[PlayerHabitProfile] = habit_profile
+        self.vision_range: float = float(vision_range)
+        self._saw_opp_enter_portal: bool = False
 
         if style_key == "novice":
             self._decision_repeat = 6
@@ -264,6 +269,7 @@ class RuleFSMAgent(BaseAgent):
         self._last_opp_stealth = False
         self._prev_opp_floor = None
         self._cross_floor_wait_ticks = 0
+        self._saw_opp_enter_portal = False
         self._stealth_patrol_angle = float(self._rng.uniform(0.0, math.tau))
         self._stealth_patrol_timer = 0
         self._action_probs = (
@@ -1088,13 +1094,33 @@ class RuleFSMAgent(BaseAgent):
             self._set_probs([("原地待机", 1.0)])
             return ActionCommand(MoveDir.IDLE, CombatAction.NONE)
 
-        # Track cross-floor transition hesitation (prevents instant Boss teleport down stairs!)
+        # Real multi-floor isolation: Boss does NOT wallhack which floor you fled to!
         if self_f.floor != opp_f.floor:
             if self._prev_opp_floor == self_f.floor or self._prev_opp_floor is None:
-                self._cross_floor_wait_ticks = 180 if self._last_opp_stealth else 120
-            elif self._cross_floor_wait_ticks > 0:
+                # Only chase through the portal if Boss ACTUALLY saw the player escape near a doorway!
+                saw_near_portal = False
+                if self._last_known_pos is not None and self._last_known_floor == self_f.floor:
+                    lx, ly = self._last_known_pos
+                    if math.hypot(lx - self_f.x, ly - self_f.y) <= self.vision_range and not self._last_opp_stealth:
+                        for pt in get_floor_layout(self_f.floor).portals:
+                            if math.hypot(lx - pt.x, ly - pt.y) <= pt.radius + 95.0:
+                                saw_near_portal = True
+                                break
+                self._saw_opp_enter_portal = saw_near_portal
+                self._cross_floor_wait_ticks = 120 if saw_near_portal else 999999
+            elif self._cross_floor_wait_ticks > 0 and self._saw_opp_enter_portal:
                 self._cross_floor_wait_ticks -= 1
             self._prev_opp_floor = opp_f.floor
+            if not self._saw_opp_enter_portal:
+                # Stay on own floor patrolling / healing — zero cross-floor wallhack!
+                self._tactic_override = "失去目标 · 守层警戒"
+                self._set_probs([("守层警戒", 0.65), ("凝血休整", 0.20), ("巡逻搜寻", 0.15)])
+                raw_cmd = self._decide_search_stealth(self_f, arena, move_mask, combat_mask)
+                self._tactic_override = "失去目标 · 守层警戒"
+                cmd = self._sanitize_cmd(raw_cmd, move_mask, combat_mask)
+                self._cached_cmd = cmd
+                self._repeat_left = 0
+                return cmd
             self._tactic_override = None
             raw_cmd = self._decide_multifloor(self_f, opp_f, move_mask, combat_mask)
             cmd = self._sanitize_cmd(raw_cmd, move_mask, combat_mask)
@@ -1103,11 +1129,35 @@ class RuleFSMAgent(BaseAgent):
             return cmd
         self._prev_opp_floor = opp_f.floor
         self._cross_floor_wait_ticks = 0
+        self._saw_opp_enter_portal = False
 
-        # Real bamboo stealth loss-of-sight: NEVER cheat-read opponent coordinates while hidden!
-        if opp_f.in_stealth and not self._is_dojo:
-            self._last_opp_stealth = True
+        # If disarmed & unarmed, walk back to pick up dropped weapon with [E]!
+        if self_f.is_unarmed and self_f.state in (FighterState.IDLE, FighterState.MOVE):
+            own_drops = [d for d in arena.ground_drops if d.floor == self_f.floor and d.kind == "weapon"]
+            if own_drops:
+                tgt_d = min(own_drops, key=lambda d: math.hypot(d.x - self_f.x, d.y - self_f.y))
+                dd = math.hypot(tgt_d.x - self_f.x, tgt_d.y - self_f.y)
+                self._tactic_override = "失刃赤手 · 拾回兵器"
+                self._set_probs([("拾回兵器", 0.92), ("拉扯闪避", 0.08)])
+                cmd_pick = ActionCommand(
+                    MoveDir.FORWARD if dd > 40.0 else MoveDir.IDLE,
+                    CombatAction.NONE,
+                    world_move=steer_toward_point(self_f, tgt_d.x, tgt_d.y) if dd > 40.0 else None,
+                    interact=(dd <= 68.0),
+                )
+                self._cached_cmd = cmd_pick
+                self._repeat_left = 0
+                return cmd_pick
+
+        # True vision check: stealth bamboo OR beyond vision range OR occluded behind wall/pillar (>190px)!
+        dist_now = math.hypot(opp_f.x - self_f.x, opp_f.y - self_f.y)
+        wall_blind = (dist_now > 190.0) and floor_los_blocked(self_f.x, self_f.y, opp_f.x, opp_f.y, self_f.floor)
+        out_of_vision = (dist_now > self.vision_range) or wall_blind
+        if (opp_f.in_stealth or out_of_vision) and not self._is_dojo:
+            self._last_opp_stealth = bool(opp_f.in_stealth)
             raw_cmd = self._decide_search_stealth(self_f, arena, move_mask, combat_mask)
+            if out_of_vision and not opp_f.in_stealth:
+                self._tactic_override = "超出视野 · 警戒巡逻"
             cmd = self._sanitize_cmd(raw_cmd, move_mask, combat_mask)
             self._cached_cmd = cmd
             self._repeat_left = 0
