@@ -291,3 +291,27 @@ def test_zero_pygame_import_in_core_engine_ai_coach_and_lazy_audio() -> None:
     )
     res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
+
+
+def test_fullscreen_default_and_ai_drawer_toggle_pill() -> None:
+    """Combat defaults to clean 1280x720 with drawer hidden; clicking top-right pill toggles F2 drawer."""
+    from pathlib import Path
+    from blade_mind.client.input_handler import AI_DRAWER_TOGGLE_BTN
+    assert Path("assets/images/menu_bg.jpg").is_file()
+    assert Path("assets/images/codex_ink.jpg").is_file()
+
+    app = GameApp(headless=True, start_screen=ScreenState.IN_GAME, debug_overlay=False, seed=88)
+    app.step_frame(events=[])
+    assert app.debug_overlay is False
+    assert app.renderer._drawer_slide == 0.0
+
+    # Clicking top-right [F2] AI透视 pill opens the drawer + debug overlay
+    app.step_frame(events=[pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=AI_DRAWER_TOGGLE_BTN.center)])
+    assert app.debug_overlay is True
+    for _ in range(18):
+        app.step_frame(events=[])
+    assert app.renderer._drawer_slide > 0.95
+
+    # Clicking again closes it cleanly
+    app.step_frame(events=[pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=AI_DRAWER_TOGGLE_BTN.center)])
+    assert app.debug_overlay is False

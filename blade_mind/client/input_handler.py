@@ -25,6 +25,8 @@ from blade_mind.core.config import (
     GRAPPLE_MAX_RANGE,
     WHITE_1,
     WHITE_2,
+    WINDOW_HEIGHT,
+    WINDOW_WIDTH,
 )
 from blade_mind.core.features import relative_move_to_world, select_best_escape_pillar
 from blade_mind.core.types import (
@@ -118,16 +120,19 @@ def resolve_key_with_scancode(ev: pygame.event.Event) -> int:
         return mapped
     return k
 
-# Match-over clickable pill buttons (exact pixel match with InkRenderer._draw_result_card:
-# card centered at (480, 360), h=424 -> card.bottom=572 -> btn.y=572-48=524; three pills of 170x36)
-_BTN_Y = 524
-_BTN_W = 170
+# Match-over clickable pill buttons centered on full 1280x720 screen
+# (card centered at (640, 360), h=434 -> card.bottom=577 -> btn.y=577-48=529)
+_BTN_Y = 529
+_BTN_W = 172
 _BTN_H = 36
-_BTN_GAP = 12
-_BTN_X0 = 480 - (3 * _BTN_W + 2 * _BTN_GAP) // 2
+_BTN_GAP = 14
+_BTN_X0 = WINDOW_WIDTH // 2 - (3 * _BTN_W + 2 * _BTN_GAP) // 2
 RESULT_CARD_REPORT_BTN = pygame.Rect(_BTN_X0, _BTN_Y, _BTN_W, _BTN_H)
 RESULT_CARD_RESTART_BTN = pygame.Rect(_BTN_X0 + _BTN_W + _BTN_GAP, _BTN_Y, _BTN_W, _BTN_H)
 RESULT_CARD_MENU_BTN = pygame.Rect(_BTN_X0 + 2 * (_BTN_W + _BTN_GAP), _BTN_Y, _BTN_W, _BTN_H)
+
+# Top-right compact clickable pill that toggles the F2 AI-telemetry drawer + ghost/LOS overlay
+AI_DRAWER_TOGGLE_BTN = pygame.Rect(WINDOW_WIDTH - 118, 12, 102, 26)
 
 
 @dataclass
@@ -159,8 +164,9 @@ class InputHandler:
     def reset(self) -> None:
         self._keys: Set[int] = set()
         self._buttons: Set[int] = set()
-        self._mouse_pos: Tuple[int, int] = (ARENA_WIDTH // 2, 360)
+        self._mouse_pos: Tuple[int, int] = (WINDOW_WIDTH // 2, 360)
         self._camera_offset: Tuple[float, float] = (0.0, 0.0)
+        self._panel_open: bool = False
         self._last_mouse_pos: Optional[Tuple[int, int]] = None
         self._mouse_active_tick: int = -10_000
         self._aim_angle: Optional[float] = None
@@ -253,9 +259,9 @@ class InputHandler:
             self._buffer_expire_tick = self._tick + ttl
             self._buffered_target = target
 
-    @staticmethod
-    def _in_arena(pos: Tuple[float, float]) -> bool:
-        return 0 <= pos[0] < ARENA_WIDTH and 0 <= pos[1] < ARENA_HEIGHT
+    def _in_arena(self, pos: Tuple[float, float]) -> bool:
+        limit_w = ARENA_WIDTH if self._panel_open else WINDOW_WIDTH
+        return 0 <= pos[0] < limit_w and 0 <= pos[1] < WINDOW_HEIGHT
 
     def clamp_grapple_target(
         self, me: Optional[FighterSnapshot], pos: Tuple[float, float]
@@ -278,12 +284,14 @@ class InputHandler:
         mouse_pos: Optional[Tuple[int, int]] = None,
         will_step_sim: bool = True,
         camera_offset: Tuple[float, float] = (0.0, 0.0),
+        panel_open: bool = False,
     ) -> Tuple[ActionCommand, UIFlags]:
         """Consume this tick's pygame events and return (ActionCommand, UIFlags)."""
         if events is None:
             events = pygame.event.get()
         self._tick += 1
         self._camera_offset = (float(camera_offset[0]), float(camera_offset[1]))
+        self._panel_open = bool(panel_open)
         flags = UIFlags()
         edge_v = edge_f = edge_dodge = edge_parry = edge_e = edge_c = False
         grapple_fire: Optional[Tuple[float, float]] = None
@@ -383,6 +391,10 @@ class InputHandler:
                     if RESULT_CARD_MENU_BTN.collidepoint(pos):
                         flags.back_to_menu = True
                         continue
+                # Top-right clickable [F2] AI透视 drawer toggle pill
+                if not match_over and ev.button == 1 and AI_DRAWER_TOGGLE_BTN.collidepoint(pos):
+                    flags.toggle_debug = True
+                    continue
                 # Step 2 of the Q grapple: LMB fires (mapped into world coords), RMB cancels.
                 if self.grapple_aiming:
                     if ev.button == 1:
@@ -592,7 +604,8 @@ class InputHandler:
             self._aim_angle = math.atan2(opp.y - me.y, opp.x - me.x)
             return self._aim_angle
         mouse_recent = (self._tick - self._mouse_active_tick) <= MOUSE_IDLE_TICKS
-        if mouse_recent and 0 <= mx < ARENA_WIDTH:
+        limit_w = ARENA_WIDTH if self._panel_open else WINDOW_WIDTH
+        if mouse_recent and 0 <= mx < limit_w:
             dx, dy = wx - me.x, wy - me.y
             if dx * dx + dy * dy > 4.0:
                 self._aim_angle = math.atan2(dy, dx)

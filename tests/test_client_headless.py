@@ -260,7 +260,11 @@ def test_input_hotkeys_movement_and_aim():
     for _ in range(100):  # mouse idle -> auto aim again
         cmd, _ = h.process([], arena)
     assert cmd.aim_angle == pytest.approx(0.0)
-    cmd, _ = h.process([pygame.event.Event(pygame.MOUSEMOTION, pos=(1100, 300), rel=(1, 1), buttons=(0, 0, 0))], arena)
+    cmd, _ = h.process(
+        [pygame.event.Event(pygame.MOUSEMOTION, pos=(1100, 300), rel=(1, 1), buttons=(0, 0, 0))],
+        arena,
+        panel_open=True,
+    )
     assert cmd.aim_angle == pytest.approx(0.0)
 
 
