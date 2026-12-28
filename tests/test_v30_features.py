@@ -268,6 +268,21 @@ def test_hybrid_level_gate_xp_award_and_save_load(tmp_path: Path) -> None:
     assert reloaded.selected_hero_id == "gu_qinghan"
     assert reloaded.selected_weapon_id == "spear"
 
+    # Scouting memory persists across reload too & all-9-jades grants bonus XP instead of empty picker!
+    from blade_mind.engine.showdown import SOULJADE_CATALOG
+    camp.habit_profile.rounds_observed = 4
+    camp.habit_profile.style_prior = [0.25, 0.55, 0.10, 0.10]
+    camp.owned_jades = [j.jade_id for j in SOULJADE_CATALOG]
+    camp.save_progress()
+    reloaded2 = ShowdownCampaign(seed=12, save_path=save_file)
+    assert reloaded2.habit_profile.rounds_observed == 4
+    assert math.isclose(reloaded2.habit_profile.style_prior[1], 0.55, rel_tol=1e-4)
+    assert reloaded2.has_unowned_jades is False
+    assert reloaded2.roll_souljade_choices(3) == []
+    prev_xp = reloaded2.player_xp
+    reloaded2.grant_bonus_xp(120)
+    assert reloaded2.player_xp != prev_xp or reloaded2.player_level > camp.player_level
+
 
 def test_showdown_hub_ui_portraits_and_anti_misclick_lock() -> None:
     """Verify SHOWDOWN_HUB opens from menu, portraits load/fallback cleanly, and Souljade lock blocks clicks."""

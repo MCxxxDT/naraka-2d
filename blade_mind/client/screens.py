@@ -570,7 +570,7 @@ class GameScreens:
         )
         self._draw_text(
             screen,
-            "BLADE-MIND v3.0",
+            "BLADE-MIND v3.1",
             12, (118, 114, 108), (WINDOW_WIDTH - 28, WINDOW_HEIGHT - 34), "topright", "ui", True,
         )
 
@@ -605,7 +605,8 @@ class GameScreens:
         pygame.draw.rect(screen, (108, 102, 86), bar, 1, border_radius=5)
         atk_pct = int(round((camp.player_level_dmg_mult - 1.0) * 100))
         self._draw_text(
-            screen, f"HP {int(camp.player_level_max_hp)} · 攻 +{atk_pct}%", 11, C["ink_dark"], (lv_r.x + 76, lv_r.y + 34), "midleft", "ui", True
+            screen, f"HP {int(camp.player_level_max_hp)} · 攻 +{atk_pct}% · 魂玉 {len(camp.owned_jades)}/{len(SOULJADE_CATALOG)}",
+            11, C["ink_dark"], (lv_r.x + 76, lv_r.y + 34), "midleft", "ui", True,
         )
         self._draw_text(screen, f"{camp.player_xp}/{camp.next_level_xp} XP", 11, C["ink_mid"], (lv_r.right - 12, lv_r.y + 17), "midright", "ui", True)
 
@@ -629,14 +630,14 @@ class GameScreens:
             self._draw_text(screen, hs.title, 11, C["ink_mid"], (r.x + 92, r.y + 66), "topleft", "ui")
             pygame.draw.line(screen, (64, 68, 82), (r.x + 14, r.y + 92), (r.right - 14, r.y + 92), 1)
             f_short = {
-                "ning_hongye": "拆火震退 · 压制敌方回精 1.8s",
-                "ji_canghai": "炎爆拆火 · 点燃灼烧 3s",
-                "gu_qinghan": "回 90 HP / 28 精 · 冰缓 2.5s",
+                "ning_hongye": "拆火震退 · 封禁 F/V 并压精 2.8s",
+                "ji_canghai": "炎爆强击飞 · 灼烧 4s (12伤/0.5s)",
+                "gu_qinghan": "回 110 HP/35 精 · 冰障 + 冰缓 3s",
             }.get(hs.hero_id, hs.f_desc)
             v_short = {
-                "ning_hongye": "8s 觉醒 · 全伤 +22% · 移速 +18%",
-                "ji_canghai": "7.5s 烈焰 · 移速 +28% · 回精 +85%",
-                "gu_qinghan": "9s 霜雪 · 闪避省精 35% · 冰缓 3.5s",
+                "ning_hongye": "8s 蛇眼大阵 · 全伤 +22% · 移速 +18%",
+                "ji_canghai": "7.5s 烈焰 · 125伤+4s 灼烧 · 移速 +32%",
+                "gu_qinghan": "冰影疾冲 135px · 9s 觉醒 · 冰缓 4s",
             }.get(hs.hero_id, hs.v_desc)
             self._draw_text(screen, f"F {hs.f_name}：{f_short}", 11, C["ink_dark"], (r.x + 14, r.y + 101), "topleft", "ui")
             self._draw_text(screen, f"V {hs.v_name}：{v_short}", 11, C["ink_mid"], (r.x + 14, r.y + 123), "topleft", "ui")
@@ -734,19 +735,21 @@ class GameScreens:
                 self._draw_text(screen, "点击出战 →", 11, (238, 198, 146) if hov else C["ink_mid"], (r.right - 16, r.y + 46), "topright", "ui", hov)
             sy += 79
 
-        # Cross-stage boss scouting note
+        # Cross-stage boss scouting note + owned Souljades summary
+        jade_names = " · ".join(j.name for j in SOULJADE_CATALOG if j.jade_id in camp.owned_jades)
+        jade_line = (
+            f"已集魂玉({len(camp.owned_jades)}/{len(SOULJADE_CATALOG)})：{jade_names}"
+            if jade_names
+            else f"已集魂玉(0/{len(SOULJADE_CATALOG)})：通关任意关随机三选一（全模式共 9 颗不重复）"
+        )
         if camp.habit_profile.rounds_observed > 0:
             note = self._wrap_text(
-                f"首领研读录像({camp.habit_profile.rounds_observed}局)：{camp.habit_profile.get_adaptation_summary()}",
+                f"首领研读({camp.habit_profile.rounds_observed}局)：{camp.habit_profile.get_adaptation_summary()}  |  {jade_line}",
                 11, WINDOW_WIDTH - 104, "ui", 1,
             )[0]
             self._draw_text(screen, note, 11, (246, 166, 148), (52, 608), "topleft", "ui", True)
         else:
-            self._draw_text(
-                screen,
-                "提示：每关通关或重刷均可获 XP 升级，并让后续首领研读你的真实习惯（严守 ≥200ms 延迟）；未解锁楼层封印不可跨入。",
-                11, C["ink_mid"], (52, 608), "topleft", "ui",
-            )
+            self._draw_text(screen, jade_line, 11, C["ochre_gold"], (52, 608), "topleft", "ui", True)
 
         self._reg_btn(screen, pygame.Rect(52, 642, 196, 46), "返回主页 [ESC]", "back_menu", font_size=15)
         self._reg_btn(screen, pygame.Rect(WINDOW_WIDTH - 280, 642, 228, 46), "踏入当前关 [Enter]", "launch_showdown_stage", {"stage_idx": -1}, primary=True, font_size=16)
@@ -1046,5 +1049,6 @@ class GameScreens:
 
         if owned_jades:
             names = " · ".join(j.name for j in SOULJADE_CATALOG if j.jade_id in owned_jades)
-            self._draw_text(screen, f"已装备魂玉：{names}", 14, C["ochre_gold"], (WINDOW_WIDTH // 2, 586), "center", "ui", True)
+            rem = max(0, len(SOULJADE_CATALOG) - len(owned_jades))
+            self._draw_text(screen, f"已装备魂玉 ({len(owned_jades)}/{len(SOULJADE_CATALOG)} · 池内余 {rem} 颗)：{names}", 14, C["ochre_gold"], (WINDOW_WIDTH // 2, 586), "center", "ui", True)
         self._reg_btn(screen, pygame.Rect(WINDOW_WIDTH // 2 - 116, 628, 232, 40), "返回征神选关界面", "open_showdown_hub")

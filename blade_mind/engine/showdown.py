@@ -256,6 +256,15 @@ class ShowdownCampaign:
             self.owned_jades = [j for j in data.get("owned_jades", []) if j in SOULJADE_BY_ID]
             self.selected_hero_id = str(data.get("selected_hero_id", DEFAULT_HERO_ID))
             self.selected_weapon_id = str(data.get("selected_weapon_id", DEFAULT_WEAPON_ID))
+            rounds = int(data.get("rounds_observed", 0))
+            prior = data.get("style_prior")
+            if rounds > 0:
+                self.habit_profile.rounds_observed = rounds
+            if isinstance(prior, list) and len(prior) == 4:
+                vals = [max(0.0, float(v)) for v in prior]
+                s = sum(vals)
+                if s > 1e-6:
+                    self.habit_profile.style_prior = [v / s for v in vals]
         except (OSError, ValueError, KeyError, TypeError):
             pass
 
@@ -350,6 +359,26 @@ class ShowdownCampaign:
         self.habit_profile.ingest_round(stats, gru_style_probs=gru_style_probs, player_id=0)
         self.unlock_next_stage()
         self.award_battle_xp(stats, won=True, stage_idx=self.stage_idx)
+
+    @property
+    def has_unowned_jades(self) -> bool:
+        return len(self.owned_jades) < len(SOULJADE_CATALOG)
+
+    def grant_bonus_xp(self, bonus_xp: int = 120) -> int:
+        """Grant bonus XP when all 9 unique Souljades have already been collected."""
+        amt = max(0, int(bonus_xp))
+        self.last_xp_gained += amt
+        leveled = 0
+        self.player_xp += amt
+        while self.player_level < MAX_PLAYER_LEVEL and self.player_xp >= xp_needed_for_level(self.player_level):
+            self.player_xp -= xp_needed_for_level(self.player_level)
+            self.player_level += 1
+            leveled += 1
+        if self.player_level >= MAX_PLAYER_LEVEL:
+            self.player_xp = 0
+        self.last_leveled_up += leveled
+        self.save_progress()
+        return leveled
 
     def roll_souljade_choices(self, k: int = 3) -> List[SouljadeSpec]:
         pool = [j for j in SOULJADE_CATALOG if j.jade_id not in self.owned_jades]

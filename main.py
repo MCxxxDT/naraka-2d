@@ -317,7 +317,8 @@ class GameApp:
                 and self.showdown.stage_idx + 1 >= self.showdown.total_stages
             )
             if is_final_clear:
-                self.start_showdown_mode()
+                # Preserve earned Level/XP when restarting Showdown after clearing Stage 6!
+                self.start_showdown_mode(keep_level=True)
                 return
             self._load_showdown_stage()
             return
@@ -702,7 +703,19 @@ class GameApp:
                         f"第 {SHOWDOWN_STAGES[nxt_stage].stage_index}/{self.showdown.total_stages} 关 · "
                         f"{SHOWDOWN_STAGES[nxt_stage].boss_name}"
                     )
-                    self.showdown.roll_souljade_choices(3)
+                    choices = self.showdown.roll_souljade_choices(3)
+                    if not choices:
+                        # All 9 unique Souljades already owned -> avoid empty picker screen & grant bonus XP!
+                        self.showdown.grant_bonus_xp(120)
+                        nxt = self.showdown.stage_idx + 1
+                        if self.showdown.can_enter_stage(nxt):
+                            self.showdown.stage_idx = nxt
+                            self.showdown.save_progress()
+                            self._load_showdown_stage()
+                            self.screen_state = ScreenState.IN_GAME
+                        else:
+                            self.screen_state = ScreenState.SHOWDOWN_HUB
+                        return self._arena
                     self.screens.begin_souljade_pick(SOULJADE_LOCK_TICKS)
                     self.input_handler.reset()
                     self.screen_state = ScreenState.SOULJADE_PICK
