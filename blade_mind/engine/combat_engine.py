@@ -667,9 +667,13 @@ class CombatEngine:
         if self.match_over:
             if self.loot_phase:
                 # Peaceful post-boss Tower floor: P0 can roam, loot drops [E], heal [4], and climb stairs [E]!
+                self.hitstop_ticks = 0
+                self.fighters[0].can_execute_ticks = 0
+                self.fighters[1].can_execute_ticks = 0
                 self._advance_state_and_apply_command(self.fighters[0], self.fighters[1], cmd0, events)
                 self._integrate_motion(self.fighters[0], self.fighters[1], cmd0, events)
                 self._resolve_collisions()
+                self._step_projectiles(events)
                 self._resolve_environment(events, (cmd0, ActionCommand()))
             snap = self.get_snapshot()
             self.delay_buffer.push(snap)
@@ -2461,6 +2465,15 @@ class CombatEngine:
         self.round_over = True
         self.round_winner = winner
         self.round_banner_ticks = 0
+        # Always clear hitstop, pending execute icons, tethers, awakening & projectiles on round/match end
+        # so VFX never freeze or stack across post-boss loot_phase!
+        self.hitstop_ticks = 0
+        self._projectiles.clear()
+        for f in (f0, f1):
+            f.can_execute_ticks = 0
+            f.tether_ticks = 0
+            f.ice_block_ticks = 0
+            f.awakened_ticks = 0
         if winner in (0, 1):
             self.scores[winner] += 1
 
