@@ -46,7 +46,9 @@ def test_all_chinese_weapons_preserve_200ms_fairness_theorem() -> None:
 
 
 def test_fist_blade_chuangbu_preserves_charge_and_dashes() -> None:
-    """拳刃「闯步」 during charging dashes directionally while keeping charge_ticks & blue_armor."""
+    """拳刃「闯步」 is a silky 10-tick directional slide preserving charge_ticks, blue_armor & held LMB."""
+    from blade_mind.client.input_handler import InputHandler
+
     eng = CombatEngine(seed=301)
     eng.reset(seed=301, single_round=True, multi_floor=False, p1_weapon="fist_blade")
     eng.fighters[0].x, eng.fighters[0].y, eng.fighters[0].facing = 400.0, 360.0, 0.0
@@ -59,15 +61,123 @@ def test_fist_blade_chuangbu_preserves_charge_and_dashes() -> None:
     assert eng.fighters[0].state == FighterState.CHARGING
     assert eng.fighters[0].blue_armor is True
 
+    # Trigger Chuangbu slide while charging -> smooth kinetic dash (no teleport!)
     snap, evs = eng.step(
         ActionCommand(MoveDir.FORWARD, CombatAction.DODGE, world_move=(1.0, 0.0)),
         ActionCommand(),
     )
     assert any(e.event_type == EventType.CHUANG_BU and e.actor_id == 0 for e in evs)
-    assert snap.fighters[0].x > x_before + 40.0
-    assert snap.fighters[0].state == FighterState.CHARGING
-    assert snap.fighters[0].charge_ticks > c_before
+    assert snap.fighters[0].state == FighterState.CHUANG_BU
+    assert snap.fighters[0].chuangbu_was_charging is True
     assert snap.fighters[0].blue_armor is True
+    assert 4.0 < snap.fighters[0].x - x_before < 25.0  # Smooth slide, NOT 73px instant teleport!
+
+    # Complete remaining 10 slide ticks -> seamlessly returns to CHARGING with full distance & charge!
+    for _ in range(10):
+        snap, _ = eng.step(ActionCommand(MoveDir.IDLE, CombatAction.HOLD_CHARGE), ActionCommand())
+    assert snap.fighters[0].state == FighterState.CHARGING
+    assert snap.fighters[0].x > x_before + 55.0
+    assert snap.fighters[0].charge_ticks == c_before + 10
+    assert snap.fighters[0].blue_armor is True
+
+    # Verify InputHandler NEVER swallows held LMB during 拳刃「闯步」!
+    ih = InputHandler(use_live_state=False)
+    ih.process(events=[pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(500, 360))], arena=snap)
+    for _ in range(12):
+        ih.process(events=[], arena=snap)
+    ih.process(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d, scancode=pygame.KSCAN_D)], arena=snap)
+    cmd_d, _ = ih.process(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_SPACE, scancode=pygame.KSCAN_SPACE)], arena=snap)
+    assert cmd_d.combat == CombatAction.DODGE
+    cmd_rel, _ = ih.process(events=[pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=(500, 360))], arena=snap)
+    assert cmd_rel.combat == CombatAction.RELEASE_BLUE, "LMB release after 闯步 MUST unleash Blue Attack!"
+
+    # Verify WHITE_1 -> 闯步 -> WHITE_2 combo cancel feel!
+    eng.reset(seed=301, single_round=True, multi_floor=False, p1_weapon="fist_blade")
+    eng.fighters[0].x, eng.fighters[1].x = 400.0, 560.0
+    eng.step(ActionCommand(MoveDir.IDLE, CombatAction.WHITE_ATTACK), ActionCommand())
+    for _ in range(11):
+        eng.step(ActionCommand(), ActionCommand())
+    snap_cb, _ = eng.step(ActionCommand(MoveDir.FORWARD, CombatAction.DODGE, world_move=(1.0, 0.0)), ActionCommand())
+    assert snap_cb.fighters[0].state == FighterState.CHUANG_BU and not snap_cb.fighters[0].chuangbu_was_charging
+    for _ in range(4):
+        eng.step(ActionCommand(), ActionCommand())
+    snap_w2, _ = eng.step(ActionCommand(MoveDir.IDLE, CombatAction.WHITE_ATTACK), ActionCommand())
+    assert snap_w2.fighters[0].state == FighterState.WHITE_2
+
+
+def test_spear_nezha_multi_hit_and_ning_silence_seal() -> None:
+    """长枪「哪吒闹海」 lands 3 rapid hits & 宁红夜「昆仑诀」 seals enemy F/V."""
+    eng = CombatEngine(seed=401)
+    eng.reset(seed=401, single_round=True, multi_floor=False, p1_weapon="spear")
+    eng.fighters[0].x, eng.fighters[0].y, eng.fighters[0].facing = 400.0, 360.0, 0.0
+    eng.fighters[1].x, eng.fighters[1].y, eng.fighters[1].facing = 525.0, 360.0, math.pi
+    eng.fighters[1].hp = 999.0
+    eng.fighters[1].max_hp = 999.0
+    for _ in range(34):
+        eng.step(ActionCommand(MoveDir.IDLE, CombatAction.HOLD_CHARGE), ActionCommand())
+    hits = 0
+    for t in range(35):
+        snap, evs = eng.step(ActionCommand(MoveDir.IDLE, CombatAction.RELEASE_BLUE if t == 0 else CombatAction.NONE), ActionCommand())
+        hits += sum(1 for e in evs if e.event_type == EventType.BLUE_HIT and e.actor_id == 0)
+    assert hits >= 2, f"Expected multi-hit 哪吒闹海 thrusts, got {hits}"
+
+    # 宁红夜 silence seals F & V
+    eng.reset(seed=402, single_round=True, multi_floor=False, p1_hero="ning_hongye", p2_hero="ji_canghai")
+    eng.fighters[1].silence_ticks = 90
+    eng.fighters[1].break_cd = 0
+    eng.fighters[1].rage = 100.0
+    snap_s, _ = eng.step(ActionCommand(), ActionCommand(MoveDir.IDLE, CombatAction.BREAK_F))
+    assert snap_s.fighters[1].state != FighterState.BREAK_F
+    snap_v, _ = eng.step(ActionCommand(), ActionCommand(MoveDir.IDLE, CombatAction.ULTIMATE_V))
+    assert snap_v.fighters[1].state != FighterState.ULTIMATE_V
+
+
+def test_html_report_fixes_fsm_label_style_and_names() -> None:
+    """HTML report MUST NOT call FSM '公平深度 AI', MUST show empirical style, split bars & real names."""
+    from blade_mind.coach.html_report import HTMLReportGenerator
+    from blade_mind.coach.llm_coach import AsyncLLMCoach
+    from blade_mind.core.types import MatchSummary
+
+    app = GameApp(headless=True, start_screen=ScreenState.IN_GAME, seed=77)
+    app.player_hero_id = "gu_qinghan"
+    app.player_weapon_id = "fist_blade"
+    app.start_showdown_stage(0)
+    app.engine.stats.white_hits[0] = 1
+    app.engine.stats.blue_hits[0] = 19
+    app.engine.stats.total_ticks = 6000
+    app.engine.stats.aegis_breaks[0] = 2
+    app.engine.stats.shrines_claimed[0] = 1
+    app.engine.stats.damage_dealt[0] = 2800.0
+    app.engine.stats.winner_id = 0
+    app.engine.stats.scores = [1, 0]
+    app.engine._add_key_moment(f"{app.engine._actor_label(0)} 破罡成功！")
+
+    probs = app._estimate_style_probs_from_stats()
+    top_idx = int(max(range(4), key=lambda i: probs[i]))
+    assert top_idx == 1, "1 white / 19 blue MUST classify as 蓄力赌狗流 (idx=1)!"
+
+    summary = MatchSummary(
+        ai_mode_name="传统规则 FSM (200ms)",
+        ai_delay_ms=200,
+        dda_enabled=False,
+        dda_level=0.5,
+        detected_style="蓄力赌狗流",
+        style_probs=probs,
+        stats=app.engine.stats,
+        timestamp="2026-12-28 15:50:00",
+        style_source="stats",
+        p1_label="顾清寒 · 拳刃",
+        p2_label="铁竹武师 · 横刀",
+    )
+    rv = AsyncLLMCoach(report_dir="reports").generate_sync(summary, auto_export_html=False)
+    assert "公平深度 AI" not in rv.wuxia_comment
+    assert "GRU 判少侠" not in rv.wuxia_comment
+    assert "离线行为统计" in rv.wuxia_comment
+    html_doc = HTMLReportGenerator.render_html(summary, rv)
+    assert "青衫客" not in html_doc and "绛袍客" not in html_doc
+    assert "破罡次数" in html_doc and "剑意碑争夺" in html_doc
+    assert "顾清寒 · 拳刃" in html_doc and "铁竹武师 · 横刀" in html_doc
+    assert "本局行为流派画像" in html_doc
 
 
 def test_all_three_heroes_unique_f_and_v_skills() -> None:

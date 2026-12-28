@@ -38,6 +38,7 @@ from blade_mind.core.types import (
     FighterState,
     MoveDir,
 )
+from blade_mind.core.weapons import get_weapon_spec
 from blade_mind.core.world_map import get_floor_layout
 
 CHARGE_HOLD_TICKS: int = 10      # >= 10 ticks (~167ms) held -> blue focus charge
@@ -449,10 +450,13 @@ class InputHandler:
             self._atk_consumed = False
             instant = False
             if me is not None and opp is not None:
+                ws = get_weapon_spec(me.weapon_id)
                 if me.state in (FighterState.WHITE_1, FighterState.WHITE_2):
-                    spec = WHITE_1 if me.state == FighterState.WHITE_1 else WHITE_2
+                    spec = ws.white_1 if me.state == FighterState.WHITE_1 else ws.white_2
                     if spec.cancel_start <= me.state_tick <= spec.cancel_end:
                         instant = True
+                elif me.state == FighterState.CHUANG_BU and not me.chuangbu_was_charging and me.state_tick >= 3:
+                    instant = True
                 if opp.state in (FighterState.DISARMED, FighterState.AEGIS_BROKEN):
                     instant = True
             if instant:
@@ -464,7 +468,7 @@ class InputHandler:
                 self._atk_held = False
                 if self._atk_consumed:
                     pass
-                elif self._charge_sent or (me is not None and me.state == FighterState.CHARGING):
+                elif self._charge_sent or (me is not None and me.state in (FighterState.CHARGING, FighterState.CHUANG_BU)):
                     combat = CombatAction.RELEASE_BLUE
                     self._buffer(combat)
                 else:
@@ -481,7 +485,17 @@ class InputHandler:
             self._atk_ticks = 0
 
         # ---- one-shot actions override attack-derived intent (priority order) ----
-        if edge_dodge and self._atk_held and not self._atk_consumed:
+        # CRITICAL NARAKA FIX: 拳刃「闯步」 preserves held charge LMB so player slides & releases Blue cleanly!
+        keep_charge_for_chuangbu = bool(
+            me is not None
+            and me.weapon_id == "fist_blade"
+            and (
+                me.state in (FighterState.CHARGING, FighterState.CHUANG_BU)
+                or self._charge_sent
+            )
+            and any(k in _MOVE_KEYS for k in self._keys)
+        )
+        if edge_dodge and self._atk_held and not self._atk_consumed and not keep_charge_for_chuangbu:
             self._atk_consumed = True
             self._charge_sent = False
         if edge_v:
@@ -560,9 +574,12 @@ class InputHandler:
         if combat == CombatAction.ULTIMATE_V:
             return st not in (FighterState.DISARMED, FighterState.KO)
         if combat == CombatAction.RELEASE_BLUE:
-            return st == FighterState.CHARGING
+            return st in (FighterState.CHARGING, FighterState.CHUANG_BU)
         if combat == CombatAction.DODGE:
-            return st in (FighterState.IDLE, FighterState.MOVE, FighterState.CHARGING, FighterState.WHITE_1, FighterState.WHITE_2)
+            return st in (
+                FighterState.IDLE, FighterState.MOVE, FighterState.CHARGING,
+                FighterState.WHITE_1, FighterState.WHITE_2, FighterState.CHUANG_BU,
+            )
         if combat == CombatAction.HEAL_C:
             return st in (FighterState.IDLE, FighterState.MOVE, FighterState.HEALING)
         return st in (FighterState.IDLE, FighterState.MOVE, FighterState.WHITE_1, FighterState.WHITE_2)

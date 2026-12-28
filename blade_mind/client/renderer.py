@@ -958,16 +958,18 @@ def get_hero_portrait_raw(hero_id: str) -> pygame.Surface:
     if img is not None:
         return img
     hs = get_hero_spec(hero_id)
-    p = resolve_project_path(hs.portrait_rel)
-    if p.is_file():
-        try:
-            loaded = pygame.image.load(str(p))
-            if pygame.display.get_surface() is not None:
-                loaded = loaded.convert()
-            _PORTRAIT_RAW_CACHE[hero_id] = loaded
-            return loaded
-        except pygame.error:
-            pass
+    base_p = resolve_project_path(hs.portrait_rel)
+    candidates = [base_p] + [base_p.with_suffix(ext) for ext in (".png", ".jpg", ".jpeg", ".webp")]
+    for p in candidates:
+        if p.is_file():
+            try:
+                loaded = pygame.image.load(str(p))
+                if pygame.display.get_surface() is not None:
+                    loaded = loaded.convert()
+                _PORTRAIT_RAW_CACHE[hero_id] = loaded
+                return loaded
+            except pygame.error:
+                pass
     built = _build_gu_qinghan_portrait(256)
     _PORTRAIT_RAW_CACHE[hero_id] = built
     return built
@@ -1404,7 +1406,9 @@ class InkRenderer:
     def _draw_v2_fighter_telegraphs(
         self, surf: pygame.Surface, f: FighterSnapshot, idx: int, debug_overlay: bool = False
     ) -> None:
-        if f.state == FighterState.CHARGING:
+        if f.state == FighterState.CHUANG_BU:
+            self.text_outlined(surf, "闯步·保蓄!" if f.chuangbu_was_charging else "闯步!", 13, (112, 240, 248), C["obsidian"], (f.x, f.y - 58), "center", "ui")
+        elif f.state == FighterState.CHARGING:
             p1 = min(1.0, f.charge_ticks / max(1, CHARGE_TIER1_TICKS))
             p2 = max(0.0, min(1.0, (f.charge_ticks - CHARGE_TIER1_TICKS) / max(1, CHARGE_TIER2_TICKS - CHARGE_TIER1_TICKS)))
             rad = int(34 + p1 * 12)
@@ -1437,6 +1441,12 @@ class InkRenderer:
 
         if f.in_stealth and (idx == 0 or debug_overlay):
             self.text_outlined(surf, "隐匿中", 12, (152, 226, 178), C["obsidian"], (f.x, f.y + 38), "center", "ui")
+        elif f.silence_ticks > 0:
+            self.text_outlined(surf, f"封印 {f.silence_ticks // TICK_RATE + 1}s", 11, (248, 108, 132), C["obsidian"], (f.x, f.y + 38), "center", "ui")
+        elif f.chill_ticks > 0:
+            self.text_outlined(surf, f"冰缓 {f.chill_ticks // TICK_RATE + 1}s", 11, (152, 234, 255), C["obsidian"], (f.x, f.y + 38), "center", "ui")
+        elif f.burn_ticks > 0:
+            self.text_outlined(surf, f"灼烧 {f.burn_ticks // TICK_RATE + 1}s", 11, (255, 168, 62), C["obsidian"], (f.x, f.y + 38), "center", "ui")
         elif f.shrine_ticks > 0:
             self.text_outlined(surf, f"剑意 {f.shrine_ticks // TICK_RATE + 1}s", 11, C["blue_tier2"], C["obsidian"], (f.x, f.y + 38), "center", "ui")
 
@@ -1596,25 +1606,86 @@ class InkRenderer:
             self._call("落空", x, y - 36, C["ink_mid"], 24, life=34)
         elif et == EventType.BREAK_F_TRIGGER:
             x, y = self._fpos(arena, actor)
-            self._ring(x, y, 12, BREAK_RADIUS, 18, C["awaken_flame"], 8, 42)
-            self._ring(x, y, 6, BREAK_RADIUS * 0.7, 14, (255, 244, 220), 4)
-            self._sparks(x, y, 30, [C["awaken_flame"], C["blue_tier2"], (255, 255, 255)], (4, 12))
-            self._call("拆火!", x, y - 56, C["awaken_flame"], 52, C["obsidian"], 66)
-            self.shake = max(self.shake, 6.5)
+            hero_id = arena.fighters[actor].hero_id if actor in (0, 1) else ev.detail.split(":")[0]
+            if hero_id == "ning_hongye":
+                # 宁红夜「昆仑诀」: crimson-violet seal shockwave + cross slash sigil!
+                self._ring(x, y, 12, BREAK_RADIUS * 1.22, 22, (196, 48, 86), 8, 48)
+                self._ring(x, y, 8, BREAK_RADIUS * 0.85, 18, (242, 112, 138), 4)
+                for k in range(4):
+                    a = k * math.pi / 4.0
+                    self.slashes.append(Slash(pol(x, y, a, -64), pol(x, y, a, 64), 16, (218, 52, 86), 5))
+                self._sparks(x, y, 28, [(236, 68, 92), (168, 58, 178), (255, 220, 228)], (4, 11))
+                self._call("昆仑诀 · 封印!", x, y - 58, (248, 108, 132), 46, (38, 12, 24), 72)
+                self.shake = max(self.shake, 7.0)
+            elif hero_id == "ji_canghai":
+                # 季沧海「燎原劲」: roaring vermilion-gold flame explosion!
+                self._ring(x, y, 14, BREAK_RADIUS * 1.28, 22, (255, 112, 32), 10, 58)
+                self._ring(x, y, 6, BREAK_RADIUS * 0.78, 16, (255, 218, 96), 5)
+                for _ in range(36):
+                    a = self._rng.uniform(0, TAU)
+                    v = self._rng.uniform(3.0, 10.5)
+                    self.particles.append(Particle(x, y, math.cos(a) * v, math.sin(a) * v,
+                                                   self._rng.randint(20, 42), self._rng.uniform(3.5, 7.5),
+                                                   self._rng.choice(((255, 92, 24), (255, 178, 48), (255, 240, 168))),
+                                                   "flame", 0.92))
+                self._call("燎原劲!", x, y - 58, (255, 168, 58), 52, (48, 14, 8), 70)
+                self.shake = max(self.shake, 8.2)
+            elif hero_id == "gu_qinghan":
+                # 顾清寒「冰心诀」: glacial lotus frost bloom + healing mist!
+                self._ring(x, y, 12, BREAK_RADIUS * 1.08, 22, (118, 224, 255), 8, 46)
+                self._ring(x, y, 6, BREAK_RADIUS * 0.72, 16, (226, 248, 255), 4)
+                for k in range(6):
+                    a = k * math.pi / 3.0
+                    self.slashes.append(Slash((x, y), pol(x, y, a, 76), 18, (148, 236, 255), 6))
+                self._sparks(x, y, 28, [(128, 226, 255), (226, 250, 255), (86, 178, 226)], (3, 9))
+                self._call("冰心诀 · 回春!", x, y - 58, (158, 238, 255), 46, (12, 34, 52), 72)
+                self.shake = max(self.shake, 5.5)
+            else:
+                self._ring(x, y, 12, BREAK_RADIUS, 18, C["awaken_flame"], 8, 42)
+                self._sparks(x, y, 30, [C["awaken_flame"], C["blue_tier2"], (255, 255, 255)], (4, 12))
+                self._call("拆火!", x, y - 56, C["awaken_flame"], 52, C["obsidian"], 66)
+                self.shake = max(self.shake, 6.5)
         elif et == EventType.ULTIMATE_V_TRIGGER:
             x, y = self._fpos(arena, actor)
-            self._ring(x, y, 12, ULT_RADIUS, 28, C["awaken_flame"], 10, 48)
-            self._ring(x, y, 6, ULT_RADIUS * 0.6, 20, C["blue_tier2"], 6)
-            for _ in range(48):
-                a = self._rng.uniform(0, TAU)
-                v = self._rng.uniform(1.5, 8.5)
-                self.particles.append(Particle(x, y, math.cos(a) * v, math.sin(a) * v - 0.5,
-                                               self._rng.randint(26, 56), self._rng.uniform(3, 7),
-                                               self._rng.choice((C["awaken_flame"], C["blue_tier2"], (255, 96, 48))),
-                                               "flame", 0.93))
-            self._call("奥义觉醒!", x, y - 70, C["awaken_flame"], 60, C["obsidian"], 88)
-            self.shake = max(self.shake, 9.5)
-            self.flash = (C["awaken_flame"], 80.0)
+            hero_id = arena.fighters[actor].hero_id if actor in (0, 1) else ev.detail.split(":")[0]
+            if hero_id == "ning_hongye":
+                # 宁红夜「赤练无明」: giant crimson serpent-eye array!
+                self._ring(x, y, 16, ULT_RADIUS * 1.15, 32, (228, 36, 56), 12, 60)
+                self._ring(x, y, 8, ULT_RADIUS * 0.68, 24, (132, 24, 98), 7)
+                for k in range(8):
+                    a = k * math.pi / 4.0
+                    self.slashes.append(Slash(pol(x, y, a, 24), pol(x, y, a, ULT_RADIUS), 24, (238, 48, 72), 7))
+                self._sparks(x, y, 48, [(248, 62, 86), (178, 44, 138), (255, 224, 228)], (4, 14))
+                self._call("赤练无明!", x, y - 72, (255, 92, 108), 64, (28, 8, 18), 92)
+                self.flash = ((218, 36, 62), 88.0)
+            elif hero_id == "ji_canghai":
+                # 季沧海「迅烈如火」: towering blazing inferno eruption!
+                self._ring(x, y, 18, ULT_RADIUS * 1.18, 30, (255, 96, 24), 13, 66)
+                self._ring(x, y, 8, ULT_RADIUS * 0.72, 22, (255, 224, 96), 8)
+                for _ in range(64):
+                    a = self._rng.uniform(0, TAU)
+                    v = self._rng.uniform(2.0, 11.5)
+                    self.particles.append(Particle(x, y, math.cos(a) * v, math.sin(a) * v - 0.8,
+                                                   self._rng.randint(28, 62), self._rng.uniform(4.0, 8.5),
+                                                   self._rng.choice(((255, 78, 20), (255, 168, 42), (255, 238, 128))),
+                                                   "flame", 0.93))
+                self._call("迅烈如火!", x, y - 72, (255, 182, 58), 64, (48, 12, 6), 92)
+                self.flash = ((255, 128, 42), 92.0)
+            elif hero_id == "gu_qinghan":
+                # 顾清寒「冰寒飞影」: dazzling glacial blink array & ice shards!
+                self._ring(x, y, 14, ULT_RADIUS * 1.12, 32, (112, 224, 255), 11, 58)
+                self._ring(x, y, 6, ULT_RADIUS * 0.65, 24, (238, 252, 255), 6)
+                for k in range(6):
+                    a = k * math.pi / 3.0
+                    self.slashes.append(Slash(pol(x, y, a, -12), pol(x, y, a, ULT_RADIUS * 0.95), 24, (164, 240, 255), 8))
+                self._sparks(x, y, 54, [(118, 222, 255), (232, 252, 255), (68, 164, 218)], (3.5, 13))
+                self._call("冰寒飞影!", x, y - 72, (172, 244, 255), 64, (10, 28, 46), 92)
+                self.flash = ((128, 224, 255), 84.0)
+            else:
+                self._ring(x, y, 12, ULT_RADIUS, 28, C["awaken_flame"], 10, 48)
+                self._call("奥义觉醒!", x, y - 70, C["awaken_flame"], 60, C["obsidian"], 88)
+                self.flash = (C["awaken_flame"], 80.0)
+            self.shake = max(self.shake, 10.5)
         elif et == EventType.AEGIS_BROKEN:
             x, y = self._evpos(ev, arena, True)
             self._ring(x, y, 14, 160, 24, C["aegis_silver"], 8, 42)
@@ -1669,13 +1740,24 @@ class InkRenderer:
             if f.awakened_ticks > 0 and self.frame % 2 == 0:
                 a = r.uniform(0, TAU)
                 x, y = pol(f.x, f.y, a, r.uniform(10, 26))
-                self.particles.append(Particle(x, y, math.cos(a) * 0.8 + r.uniform(-0.4, 0.4), math.sin(a) * 0.8 - 0.7,
-                                               r.randint(18, 34), r.uniform(2.5, 5.0),
-                                               r.choice((C["awaken_flame"], (255, 96, 48), C["blue_tier2"])), "flame", 0.96))
+                if f.hero_id == "gu_qinghan":
+                    self.particles.append(Particle(x, y, math.cos(a) * 0.6, -r.uniform(0.6, 1.5),
+                                                   r.randint(18, 34), r.uniform(2.5, 4.5),
+                                                   r.choice(((142, 232, 255), (226, 250, 255))), "mote", 0.96))
+                elif f.hero_id == "ning_hongye":
+                    self.particles.append(Particle(x, y, math.cos(a) * 0.9, -r.uniform(0.5, 1.4),
+                                                   r.randint(18, 34), r.uniform(2.5, 4.8),
+                                                   r.choice(((236, 48, 72), (168, 42, 128))), "flame", 0.96))
+                else:
+                    self.particles.append(Particle(x, y, math.cos(a) * 0.8 + r.uniform(-0.4, 0.4), math.sin(a) * 0.8 - 0.7,
+                                                   r.randint(18, 34), r.uniform(2.5, 5.0),
+                                                   r.choice((C["awaken_flame"], (255, 96, 48), C["blue_tier2"])), "flame", 0.96))
             elif f.shrine_ticks > 0 and self.frame % 4 == 0:
                 a = r.uniform(0, TAU)
                 x, y = pol(f.x, f.y, a, r.uniform(12, 24))
                 self.particles.append(Particle(x, y, 0.0, -r.uniform(0.8, 1.8), 20, 2.4, C["blue_tier2"], "mote", 0.97))
+            if f.state == FighterState.CHUANG_BU:
+                self.particles.append(Particle(f.x, f.y, -f.vx * 0.012, -f.vy * 0.012, 12, 4.4, (112, 238, 246), "mote", 0.88))
             if f.state == FighterState.CHARGING and self.frame % 2 == 0:
                 a = r.uniform(0, TAU)
                 x, y = pol(f.x, f.y, a, 62)
@@ -1829,12 +1911,13 @@ class InkRenderer:
         pygame.draw.circle(u, (*id_col, 42), (int(x), int(y)), 26)
         pygame.draw.circle(u, (*id_col, 145), (int(x), int(y)), 26, 2)
 
-        if st == FighterState.DODGE or f.iframe_ticks > 0:
+        if st in (FighterState.DODGE, FighterState.CHUANG_BU) or f.iframe_ticks > 0:
             hist = list(self.pos_hist[idx])
+            trail_col = (96, 228, 236) if st == FighterState.CHUANG_BU else C["dodge_gold"]
             for k, (hx, hy, _hf) in enumerate(hist[:-1]):
                 t = (k + 1) / len(hist)
-                pygame.draw.circle(u, (*C["dodge_gold"], int(95 * t)), (int(hx - cx), int(hy - cy)), int(20 * (0.6 + 0.4 * t)))
-                pygame.draw.circle(u, (*C["dodge_gold"], int(170 * t)), (int(hx - cx), int(hy - cy)), int(20 * (0.6 + 0.4 * t)), 2)
+                pygame.draw.circle(u, (*trail_col, int(98 * t)), (int(hx - cx), int(hy - cy)), int(20 * (0.6 + 0.4 * t)))
+                pygame.draw.circle(u, (*trail_col, int(180 * t)), (int(hx - cx), int(hy - cy)), int(20 * (0.6 + 0.4 * t)), 2)
         if f.shrine_ticks > 0:
             pulse = 1.0 + 0.06 * math.sin(self.frame * 0.2)
             r_s = 36 * pulse
@@ -1873,13 +1956,15 @@ class InkRenderer:
             if f.parry_active:
                 pygame.draw.lines(u, (255, 232, 214, 240), False, arc_pts(x, y, 51, face - half * 0.5, face + half * 0.5, 14), 2)
         if st == FighterState.BREAK_F:
-            r = ease_out(f.state_tick / 8.0) * BREAK_RADIUS
-            pygame.draw.circle(u, (*C["awaken_flame"], 48), (int(x), int(y)), int(r))
-            pygame.draw.circle(u, (*C["awaken_flame"], 225), (int(x), int(y)), int(r), 5)
+            hs_f = get_hero_spec(f.hero_id)
+            r = ease_out(f.state_tick / 8.0) * BREAK_RADIUS * hs_f.f_radius_mult
+            pygame.draw.circle(u, (*hs_f.accent_color, 52), (int(x), int(y)), int(r))
+            pygame.draw.circle(u, (*hs_f.accent_color, 230), (int(x), int(y)), int(r), 5)
         if st == FighterState.ULTIMATE_V:
+            hs_f = get_hero_spec(f.hero_id)
             r = ease_out(f.state_tick / 10.0) * ULT_RADIUS
-            pygame.draw.circle(u, (*C["awaken_flame"], 54), (int(x), int(y)), int(r))
-            pygame.draw.circle(u, (*C["awaken_flame"], 235), (int(x), int(y)), int(r), 7)
+            pygame.draw.circle(u, (*hs_f.accent_color, 58), (int(x), int(y)), int(r))
+            pygame.draw.circle(u, (*hs_f.accent_color, 240), (int(x), int(y)), int(r), 7)
         if st == FighterState.DISARMED:
             pulse = 0.5 + 0.5 * math.sin(self.frame * 0.35)
             pygame.draw.circle(u, (*C["red_parry"], int(85 + 100 * pulse)), (int(x), int(y)), 35, 3)
@@ -2203,27 +2288,70 @@ class InkRenderer:
     def _draw_fighter_over(self, f: FighterSnapshot, idx: int) -> None:
         o = self.over
         x, y = f.x, f.y
+        ws = get_weapon_spec(f.weapon_id)
         sw = self._swing(f)
         if sw is not None:
             ang, a0, spec, side, col, prog = sw
-            if prog >= 0.0 and prog < 0.60:
-                fade = 1.0 if prog == 0.0 else clamp(1.0 - prog / 0.60)
+            if prog >= 0.0 and prog < 0.65:
+                fade = 1.0 if prog == 0.0 else clamp(1.0 - prog / 0.65)
                 r_out = spec.range_px * 0.96
-                r_in = 24.0
-                span = wrap_angle(ang - a0)
-                if abs(span) > 0.05:
-                    # Wild-cursive Style C ink-edge + blazing glow core slash arc!
-                    outer_ink = arc_pts(x, y, r_out + 6, ang - span * 0.92, ang, 16)
-                    inner_ink = arc_pts(x, y, r_in + 4, ang, ang - span * 0.92, 16)
-                    pygame.draw.polygon(o, (10, 12, 16, int(110 * fade)), outer_ink + inner_ink)
-                    for frac, base_a in ((1.0, 58), (0.65, 118), (0.32, 200)):
-                        a_start = ang - span * frac
-                        outer = arc_pts(x, y, r_out, a_start, ang, 16)
-                        inner = arc_pts(x, y, r_in + 22 * (1 - frac), ang, a_start, 16)
-                        pygame.draw.polygon(o, (*col, int(base_a * fade)), outer + inner)
-                    pygame.draw.lines(o, (255, 250, 240, int(245 * fade)), False, arc_pts(x, y, r_out, ang - span * 0.55, ang, 12), 3)
-                    if f.state == FighterState.EXECUTION:
-                        pygame.draw.lines(o, (*C["red_parry"], int(245 * fade)), False, arc_pts(x, y, r_out + 8, ang - span * 0.85, ang, 12), 5)
+                is_spear_thrust = (
+                    ws.weapon_id == "spear"
+                    and f.state in (FighterState.WHITE_1, FighterState.WHITE_2, FighterState.WHITE_3, FighterState.BLUE_RELEASE_1)
+                )
+                if is_spear_thrust:
+                    # Authentic 长枪「哪吒闹海」 blazing straight piercing lance + shockwave rings!
+                    fa = f.facing
+                    nx, ny = -math.sin(fa), math.cos(fa)
+                    pulse_len = r_out * (0.88 + 0.14 * math.sin(f.state_tick * 1.4))
+                    tip = (x + math.cos(fa) * pulse_len, y + math.sin(fa) * pulse_len)
+                    lcol = (255, 192, 68) if spec.is_blue else (238, 212, 148)
+                    half_w = 18 if f.state == FighterState.BLUE_RELEASE_1 else 10
+                    lance = [
+                        (x + nx * 6, y + ny * 6),
+                        (x + math.cos(fa) * (pulse_len * 0.78) + nx * half_w, y + math.sin(fa) * (pulse_len * 0.78) + ny * half_w),
+                        tip,
+                        (x + math.cos(fa) * (pulse_len * 0.78) - nx * half_w, y + math.sin(fa) * (pulse_len * 0.78) - ny * half_w),
+                        (x - nx * 6, y - ny * 6),
+                    ]
+                    pygame.draw.polygon(o, (*lcol, int(135 * fade)), lance)
+                    pygame.draw.line(o, (255, 252, 236, int(250 * fade)), (x, y), tip, 5 if spec.is_blue else 3)
+                    # Piercing shockwave ovals along spear shaft (multi-hit visual!)
+                    for frac in (0.35, 0.62, 0.88):
+                        rx = x + math.cos(fa) * (pulse_len * frac)
+                        ry = y + math.sin(fa) * (pulse_len * frac)
+                        rw = (20 if f.state == FighterState.BLUE_RELEASE_1 else 11) * (1.15 - frac * 0.4)
+                        pygame.draw.line(o, (255, 244, 210, int(210 * fade)), (rx - nx * rw, ry - ny * rw), (rx + nx * rw, ry + ny * rw), 3)
+                elif ws.weapon_id == "fist_blade":
+                    # Authentic 拳刃 twin razor-claw cross slash marks!
+                    r_in = 14.0
+                    span = wrap_angle(ang - a0)
+                    fcol = (96, 228, 236) if spec.is_blue else (196, 244, 248)
+                    for off in (-10.0, 10.0):
+                        pts_o = arc_pts(x, y, r_out + off * 0.5, ang - span * 0.85, ang, 12)
+                        pygame.draw.lines(o, (*fcol, int(225 * fade)), False, pts_o, 4 if spec.is_blue else 3)
+                    if spec.is_blue:
+                        cx_p = x + math.cos(f.facing) * (r_out * 0.62)
+                        cy_p = y + math.sin(f.facing) * (r_out * 0.62)
+                        pygame.draw.line(o, (232, 255, 255, int(245 * fade)), (cx_p - 26, cy_p - 22), (cx_p + 26, cy_p + 22), 4)
+                        pygame.draw.line(o, (96, 228, 236, int(235 * fade)), (cx_p + 26, cy_p - 22), (cx_p - 26, cy_p + 22), 4)
+                else:
+                    # 横刀 crescent moonblade (or 长枪 2.0「横扫千军」 massive 196px golden storm!)
+                    r_in = 24.0
+                    span = wrap_angle(ang - a0)
+                    scol = (255, 168, 62) if (ws.weapon_id == "spear" and f.state == FighterState.BLUE_RELEASE_2) else col
+                    if abs(span) > 0.05:
+                        outer_ink = arc_pts(x, y, r_out + 6, ang - span * 0.92, ang, 16)
+                        inner_ink = arc_pts(x, y, r_in + 4, ang, ang - span * 0.92, 16)
+                        pygame.draw.polygon(o, (10, 12, 16, int(110 * fade)), outer_ink + inner_ink)
+                        for frac, base_a in ((1.0, 62), (0.65, 126), (0.32, 210)):
+                            a_start = ang - span * frac
+                            outer = arc_pts(x, y, r_out, a_start, ang, 16)
+                            inner = arc_pts(x, y, r_in + 22 * (1 - frac), ang, a_start, 16)
+                            pygame.draw.polygon(o, (*scol, int(base_a * fade)), outer + inner)
+                        pygame.draw.lines(o, (255, 250, 240, int(245 * fade)), False, arc_pts(x, y, r_out, ang - span * 0.55, ang, 12), 3)
+                        if f.state == FighterState.EXECUTION:
+                            pygame.draw.lines(o, (*C["red_parry"], int(245 * fade)), False, arc_pts(x, y, r_out + 8, ang - span * 0.85, ang, 12), 5)
         g = f.grapple
         if g.active:
             sx, sy = x, y

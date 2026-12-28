@@ -200,6 +200,7 @@ class CombatEngine:
         self._p1_max_hp: float = MAX_HP
         self._p1_dmg_mult: float = 1.0
         self._p2_dmg_mult: float = 1.0
+        self._p2_display_name: str = ""
 
         self._blooms: List[_SoulBloomState] = []
         self._shrines: List[_BladeShrineState] = []
@@ -235,6 +236,7 @@ class CombatEngine:
         p1_max_hp: float = MAX_HP,
         p1_dmg_mult: float = 1.0,
         p2_dmg_mult: float = 1.0,
+        p2_name: str = "",
     ) -> ArenaSnapshot:
         self.seed = seed
         self._rng = random.Random(seed)
@@ -256,6 +258,7 @@ class CombatEngine:
         self._p1_max_hp = float(p1_max_hp)
         self._p1_dmg_mult = float(p1_dmg_mult)
         self._p2_dmg_mult = float(p2_dmg_mult)
+        self._p2_display_name = str(p2_name).strip()
 
         self.tick = 0
         self.round_index = 1
@@ -371,12 +374,18 @@ class CombatEngine:
         events.append(ev)
         self._update_stats(ev)
 
+    def _actor_label(self, fighter_id: int) -> str:
+        if fighter_id == 0:
+            return f"{get_hero_spec(self._p1_hero_id).name}(P1)"
+        nm = self._p2_display_name or get_hero_spec(self._p2_hero_id).name
+        return f"{nm}(P2)"
+
     def _add_key_moment(self, text: str) -> None:
+        sec = self.stats.total_ticks / TICK_RATE
         if len(self.stats.key_moments) < _KEY_MOMENT_LIMIT:
-            sec = self.tick / TICK_RATE
             self.stats.key_moments.append(f"[{sec:4.1f}s] {text}")
         elif text.startswith("绝杀") or text.startswith("终局") or text.startswith("回合"):
-            self.stats.key_moments[-1] = f"[{self.tick / TICK_RATE:4.1f}s] {text}"
+            self.stats.key_moments[-1] = f"[{sec:4.1f}s] {text}"
 
     def _update_stats(self, ev: CombatEvent) -> None:
         et = ev.event_type
@@ -396,20 +405,20 @@ class CombatEngine:
             s.parry_attempts[a] += 1
         elif et == EventType.PARRY_SUCCESS and a in (0, 1):
             s.parry_successes[a] += 1
-            self._add_key_moment(f"{_fighter_name(a)} 精准振刀缴械！")
+            self._add_key_moment(f"{self._actor_label(a)} 精准振刀缴械！")
         elif et == EventType.PARRY_WHIFF and a in (0, 1):
             s.parry_whiffs[a] += 1
         elif et == EventType.EXECUTION_HIT and a in (0, 1):
             s.execution_hits[a] += 1
             s.damage_dealt[a] += ev.value
-            self._add_key_moment(f"{_fighter_name(a)} 处决反击重创({ev.value:.0f})！")
+            self._add_key_moment(f"{self._actor_label(a)} 处决反击重创({ev.value:.0f})！")
         elif et == EventType.DODGE_START and a in (0, 1):
             s.dodges[a] += 1
         elif et == EventType.CHARGE_DODGE_CANCEL and a in (0, 1):
             s.feint_cancels[a] += 1
         elif et == EventType.FEINT_BAIT_SUCCESS and a in (0, 1):
             s.feint_baits[a] += 1
-            self._add_key_moment(f"{_fighter_name(a)} 蓄转闪成功骗振！")
+            self._add_key_moment(f"{self._actor_label(a)} 蓄转闪成功骗振！")
         elif et == EventType.GRAPPLE_HIT_ENEMY and a in (0, 1):
             s.grapple_enemy_hits[a] += 1
         elif et == EventType.GRAPPLE_HIT_PILLAR and a in (0, 1):
@@ -422,27 +431,27 @@ class CombatEngine:
             s.ult_v_uses[a] += 1
             if ev.target_id in (0, 1) and ev.value > 0:
                 s.damage_dealt[a] += ev.value
-            self._add_key_moment(f"{_fighter_name(a)} 怒气觉醒开启无双！")
+            self._add_key_moment(f"{self._actor_label(a)} 施放奥义「{get_hero_spec(self.fighters[a].hero_id).v_name}」！")
         elif et == EventType.HEAL_COMPLETE and a in (0, 1):
             s.heals_completed[a] += 1
-            self._add_key_moment(f"{_fighter_name(a)} 凝血丸回春(+{ev.value:.0f})！")
+            self._add_key_moment(f"{self._actor_label(a)} 凝血丸回春(+{ev.value:.0f})！")
         elif et == EventType.FLOOR_CHANGE and a in (0, 1):
             s.floor_transitions[a] += 1
         elif et == EventType.AEGIS_BROKEN and a in (0, 1):
             s.aegis_breaks[a] += 1
-            self._add_key_moment(f"{_fighter_name(a)} 破罡成功！")
+            self._add_key_moment(f"{self._actor_label(a)} 破罡成功！")
         elif et == EventType.SHRINE_PICKUP and a in (0, 1):
             s.shrines_claimed[a] += 1
-            self._add_key_moment(f"{_fighter_name(a)} 夺得剑意碑加持！")
+            self._add_key_moment(f"{self._actor_label(a)} 夺得剑意碑加持！")
         elif et == EventType.ROUND_END:
             s.rounds_played = self.round_index
             s.scores = [self.scores[0], self.scores[1]]
             if a in (0, 1):
-                self._add_key_moment(f"回合{self.round_index} {_fighter_name(a)} 胜出！")
+                self._add_key_moment(f"回合{self.round_index} {self._actor_label(a)} 胜出！")
         elif et == EventType.MATCH_END:
             s.winner_id = a
             if a in (0, 1):
-                self._add_key_moment(f"终局 {_fighter_name(a)} 夺得论剑魁首！")
+                self._add_key_moment(f"终局 {self._actor_label(a)} 夺得魁首！")
 
     def _compute_move_vec(self, f: Fighter, opp: Fighter, cmd: ActionCommand) -> Tuple[float, float]:
         if cmd.world_move is not None:
@@ -532,7 +541,7 @@ class CombatEngine:
             if f.burn_ticks > 0:
                 f.burn_ticks -= 1
                 if f.burn_ticks % 30 == 0 and f.hp > 1.0 and f.state != FighterState.KO:
-                    f.apply_damage(min(9.0, f.hp - 1.0))
+                    f.apply_damage(min(12.0, f.hp - 1.0))
             if f.stamina_regen_pause_ticks > 0:
                 f.stamina_regen_pause_ticks -= 1
             elif f.state not in (
@@ -722,6 +731,7 @@ class CombatEngine:
         force_blue = f.post_grapple_blue_ticks > 0
         f.post_grapple_buff_active = force_blue
         f.blue_armor = spec.is_blue or force_blue
+        f.multi_hits_done = 0
         if force_blue:
             f.post_grapple_blue_ticks = 0
 
@@ -945,8 +955,8 @@ class CombatEngine:
             and math.hypot(opp.x - f.x, opp.y - f.y) <= EXECUTION_TRIGGER_RANGE
         )
 
-    def _do_chuangbu(self, f: Fighter, opp: Fighter, cmd: ActionCommand, events: List[CombatEvent]) -> bool:
-        """拳刃「闯步」: burst directional step dash preserving charge tier/armor."""
+    def _do_chuangbu(self, f: Fighter, opp: Fighter, cmd: ActionCommand, events: List[CombatEvent], was_charging: bool = False) -> bool:
+        """拳刃「闯步」: silky 10-tick kinetic directional slide (NO teleport, NO heavy end-lag!)."""
         ws = get_weapon_spec(f.weapon_id)
         if not ws.has_chuangbu or f.chuangbu_cd > 0 or f.stamina < ws.chuangbu_stamina:
             return False
@@ -954,13 +964,17 @@ class CombatEngine:
         if mvx * mvx + mvy * mvy < 1e-4:
             return False
         f.stamina = max(0.0, f.stamina - ws.chuangbu_stamina)
-        f.stamina_regen_pause_ticks = max(f.stamina_regen_pause_ticks, 12)
-        f.chuangbu_cd = 22
-        dash_px = ws.chuangbu_speed * 0.14
-        f.x += mvx * dash_px
-        f.y += mvy * dash_px
-        f.vx, f.vy = mvx * ws.chuangbu_speed, mvy * ws.chuangbu_speed
+        f.stamina_regen_pause_ticks = max(f.stamina_regen_pause_ticks, 6)
+        f.chuangbu_cd = ws.chuangbu_cd_ticks
+        f.dodge_dir_x = mvx
+        f.dodge_dir_y = mvy
+        f.facing = self._desired_facing(f, opp, cmd) if was_charging else math.atan2(mvy, mvx)
+        f.state = FighterState.CHUANG_BU
+        f.state_tick = 0
+        f.state_duration = ws.chuangbu_ticks
+        f.chuangbu_was_charging = was_charging
         f.iframe_ticks = max(f.iframe_ticks, 6)
+        f.blue_armor = was_charging
         self._record_event(events, EventType.CHUANG_BU, f.fighter_id, x=f.x, y=f.y, detail="chuangbu")
         return True
 
@@ -990,10 +1004,10 @@ class CombatEngine:
             return
 
         if st == FighterState.HITSTUN:
-            if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4:
+            if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4 and f.silence_ticks <= 0:
                 self._enter_ultimate_v(f)
                 return
-            if cmd.combat == CombatAction.BREAK_F and f.break_cd <= 0:
+            if cmd.combat == CombatAction.BREAK_F and f.break_cd <= 0 and f.silence_ticks <= 0:
                 self._enter_break_f(f)
                 return
             f.state_tick += 1
@@ -1029,6 +1043,65 @@ class CombatEngine:
                 self._enter_idle(f)
             return
 
+        if st == FighterState.CHUANG_BU:
+            f.state_tick += 1
+            if f.chuangbu_was_charging:
+                # Keep building charge & True Blue Armor continuously throughout the slide!
+                f.charge_ticks += 1
+                f.blue_armor = f.charge_ticks >= CHARGE_ARMOR_TICKS
+                f.facing = self._desired_facing(f, opp, cmd)
+                if f.charge_ticks == CHARGE_TIER1_TICKS:
+                    f.charge_tier = 1
+                    self._record_event(events, EventType.CHARGE_TIER1, f.fighter_id, value=1.0, x=f.x, y=f.y)
+                elif f.charge_ticks == CHARGE_TIER2_TICKS:
+                    f.charge_tier = 2
+                    self._record_event(events, EventType.CHARGE_TIER2, f.fighter_id, value=2.0, x=f.x, y=f.y)
+                if cmd.combat == CombatAction.RELEASE_BLUE:
+                    if f.charge_ticks < CHARGE_TIER1_TICKS:
+                        self._enter_attack(f, opp, cmd, FighterState.WHITE_1, ws.white_1, 1, events)
+                    elif f.charge_ticks < CHARGE_TIER2_TICKS:
+                        self._enter_attack(f, opp, cmd, FighterState.BLUE_RELEASE_1, ws.blue_1, 0, events)
+                    else:
+                        self._enter_attack(f, opp, cmd, FighterState.BLUE_RELEASE_2, ws.blue_2, 0, events)
+                    return
+                if cmd.combat == CombatAction.DODGE and f.state_tick >= 6:
+                    if self._do_chuangbu(f, opp, cmd, events, was_charging=True):
+                        return
+                if f.state_tick >= f.state_duration:
+                    # Seamless return to CHARGING with zero dead end-lag!
+                    f.state = FighterState.CHARGING
+                    f.state_tick = f.charge_ticks
+                    f.state_duration = CHARGE_MAX_HOLD_TICKS
+                    f.chuangbu_was_charging = False
+                    return
+            else:
+                # Combo Chuangbu: cancel cleanly into next combo step / charge / parry starting tick 4!
+                if f.state_tick >= 4:
+                    if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4 and f.silence_ticks <= 0:
+                        self._enter_ultimate_v(f)
+                        return
+                    if cmd.combat == CombatAction.WHITE_ATTACK:
+                        nxt = f.combo_step
+                        if nxt == 1:
+                            self._enter_attack(f, opp, cmd, FighterState.WHITE_2, ws.white_2, 2, events)
+                        elif nxt == 2:
+                            self._enter_attack(f, opp, cmd, FighterState.WHITE_3, ws.white_3, 3, events)
+                        else:
+                            self._enter_attack(f, opp, cmd, FighterState.WHITE_1, ws.white_1, 1, events)
+                        return
+                    if cmd.combat == CombatAction.HOLD_CHARGE:
+                        self._enter_charging(f, opp, cmd, events)
+                        return
+                    if cmd.combat == CombatAction.PARRY and f.stamina >= PARRY_STAMINA_COST - 1e-4:
+                        self._enter_parry(f, opp, cmd, events)
+                        return
+                if cmd.combat == CombatAction.DODGE and f.state_tick >= 6:
+                    if self._do_chuangbu(f, opp, cmd, events, was_charging=False):
+                        return
+                if f.state_tick >= f.state_duration:
+                    self._enter_idle(f)
+            return
+
         if st in (
             FighterState.EXECUTION,
             FighterState.BREAK_F,
@@ -1042,6 +1115,17 @@ class CombatEngine:
             spec = f.current_attack_spec()
             if spec is not None and spec.is_blue:
                 f.blue_armor = f.state_tick < spec.startup + spec.active
+            # 横刀「曲步」: crisp post-blue dodge cancel after active frames!
+            if (
+                ws.weapon_id == "hengdao"
+                and st in (FighterState.BLUE_RELEASE_1, FighterState.BLUE_RELEASE_2)
+                and spec is not None
+                and f.state_tick >= spec.startup + spec.active + 6
+                and cmd.combat == CombatAction.DODGE
+                and f.stamina >= f.dodge_cost - 1e-4
+            ):
+                self._enter_dodge(f, opp, cmd, events, is_charge_cancel=False)
+                return
             if f.state_tick >= f.state_duration:
                 self._enter_idle(f)
             return
@@ -1084,8 +1168,7 @@ class CombatEngine:
                     self._enter_charging(f, opp, cmd, events)
                     return
                 if cmd.combat == CombatAction.DODGE:
-                    if ws.has_chuangbu and self._do_chuangbu(f, opp, cmd, events):
-                        self._enter_idle(f)
+                    if ws.has_chuangbu and self._do_chuangbu(f, opp, cmd, events, was_charging=False):
                         return
                     if f.stamina >= f.dodge_cost - 1e-4:
                         self._enter_dodge(f, opp, cmd, events, is_charge_cancel=False)
@@ -1099,10 +1182,8 @@ class CombatEngine:
                 self._enter_ultimate_v(f)
                 return
             if cmd.combat == CombatAction.DODGE:
-                # 拳刃「闯步」 preserves charge progress when dashing with a directional input!
-                if ws.has_chuangbu and self._do_chuangbu(f, opp, cmd, events):
-                    f.charge_ticks += 1
-                    f.state_tick = f.charge_ticks
+                # 拳刃「闯步」 preserves charge progress & True Blue Armor seamlessly!
+                if ws.has_chuangbu and self._do_chuangbu(f, opp, cmd, events, was_charging=True):
                     return
                 if f.stamina >= f.dodge_cost - 1e-4:
                     self._enter_dodge(f, opp, cmd, events, is_charge_cancel=True)
@@ -1133,10 +1214,10 @@ class CombatEngine:
 
         # Neutral (IDLE / MOVE)
         c = cmd.combat
-        if c == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4:
+        if c == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4 and f.silence_ticks <= 0:
             self._enter_ultimate_v(f)
             return
-        if c == CombatAction.BREAK_F and f.break_cd <= 0:
+        if c == CombatAction.BREAK_F and f.break_cd <= 0 and f.silence_ticks <= 0:
             self._enter_break_f(f)
             return
         if c in (CombatAction.WHITE_ATTACK, CombatAction.RELEASE_BLUE) and self._can_trigger_execution(f, opp):
@@ -1203,6 +1284,16 @@ class CombatEngine:
             mvx, mvy = self._compute_move_vec(f, opp, cmd)
             spd = CHARGE_MOVE_SPEED * f.speed_mult
             f.vx, f.vy = mvx * spd, mvy * spd
+            f.x += f.vx * DT
+            f.y += f.vy * DT
+            return
+
+        if st == FighterState.CHUANG_BU:
+            ws = get_weapon_spec(f.weapon_id)
+            u = f.state_tick / max(1, f.state_duration)
+            # Silky Naraka slide burst: snappy front acceleration easing into crisp control
+            spd = ws.chuangbu_speed * (1.18 - 0.55 * u) * f.speed_mult
+            f.vx, f.vy = f.dodge_dir_x * spd, f.dodge_dir_y * spd
             f.x += f.vx * DT
             f.y += f.vy * DT
             return
@@ -1535,7 +1626,10 @@ class CombatEngine:
                     f.heal(hs.f_heal_hp)
                 if hs.f_restore_stamina > 0.0:
                     f.stamina = min(f.max_stamina, f.stamina + hs.f_restore_stamina)
+                if f.hero_id == "gu_qinghan":
+                    f.iframe_ticks = max(f.iframe_ticks, 18)
                 rad = BREAK_RADIUS * hs.f_radius_mult
+                ev_detail = f"{f.hero_id}:{hs.f_name}"
                 if f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= rad and opp.state != FighterState.KO and opp.iframe_ticks <= 0:
                     dealt = opp.apply_damage(hs.f_damage * f.dmg_mult)
                     f.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
@@ -1545,21 +1639,27 @@ class CombatEngine:
                         opp.chill_ticks = max(opp.chill_ticks, hs.f_chill_ticks)
                     if hs.f_silence_ticks > 0:
                         opp.silence_ticks = max(opp.silence_ticks, hs.f_silence_ticks)
-                    if f.hero_id == "ji_canghai":
-                        opp.burn_ticks = max(opp.burn_ticks, 180)
+                    if hs.f_burn_ticks > 0:
+                        opp.burn_ticks = max(opp.burn_ticks, hs.f_burn_ticks)
                     if opp.state not in (FighterState.EXECUTION, FighterState.ULTIMATE_V, FighterState.AEGIS_BROKEN):
                         self._enter_hitstun(opp, BREAK_HITSTUN_TICKS, events)
-                    self._apply_knockback(opp, f.x, f.y, BREAK_KNOCKBACK_PX)
+                    self._apply_knockback(opp, f.x, f.y, BREAK_KNOCKBACK_PX * hs.f_knockback_mult)
                     self._resolve_collisions()
                     self.hitstop_ticks = max(self.hitstop_ticks, 4)
-                    self._record_event(events, EventType.BREAK_F_TRIGGER, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=f.x, y=f.y, detail=hs.f_name)
+                    self._record_event(events, EventType.BREAK_F_TRIGGER, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=f.x, y=f.y, detail=ev_detail)
                 else:
-                    self._record_event(events, EventType.BREAK_F_TRIGGER, f.fighter_id, target_id=-1, x=f.x, y=f.y, detail=hs.f_name)
+                    self._record_event(events, EventType.BREAK_F_TRIGGER, f.fighter_id, target_id=-1, x=f.x, y=f.y, detail=ev_detail)
             return
 
         if f.state == FighterState.ULTIMATE_V and not f.aoe_triggered:
             if f.state_tick >= ULT_STARTUP_TICKS:
                 f.aoe_triggered = True
+                # 顾清寒「冰寒飞影」: crisp directional frost-blink dash leaving crystal trail!
+                if hs.v_dash_px > 0.0:
+                    f.x += math.cos(f.facing) * hs.v_dash_px
+                    f.y += math.sin(f.facing) * hs.v_dash_px
+                    self._resolve_collisions()
+                ev_detail = f"{f.hero_id}:{hs.v_name}"
                 if f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= ULT_RADIUS and opp.state != FighterState.KO:
                     dealt = opp.apply_damage(hs.v_damage * f.base_dmg_mult)
                     opp.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
@@ -1577,9 +1677,9 @@ class CombatEngine:
                     self._apply_knockback(opp, f.x, f.y, ULT_KNOCKBACK_PX)
                     self._resolve_collisions()
                     self.hitstop_ticks = max(self.hitstop_ticks, HEAVY_HITSTOP_TICKS)
-                    self._record_event(events, EventType.ULTIMATE_V_TRIGGER, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=f.x, y=f.y, detail=hs.v_name)
+                    self._record_event(events, EventType.ULTIMATE_V_TRIGGER, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=f.x, y=f.y, detail=ev_detail)
                 else:
-                    self._record_event(events, EventType.ULTIMATE_V_TRIGGER, f.fighter_id, target_id=-1, x=f.x, y=f.y, detail=hs.v_name)
+                    self._record_event(events, EventType.ULTIMATE_V_TRIGGER, f.fighter_id, target_id=-1, x=f.x, y=f.y, detail=ev_detail)
 
     def _in_arc(self, att: Fighter, tgt: Fighter, range_px: float, arc_deg: float) -> bool:
         if att.floor != tgt.floor:
@@ -1602,6 +1702,20 @@ class CombatEngine:
         f0, f1 = self.fighters
         if f0.state == FighterState.KO or f1.state == FighterState.KO or f0.floor != f1.floor:
             return
+
+        # 长枪「哪吒闹海」: 3 rapid piercing thrusts inside active window (every 4 ticks)!
+        for f in (f0, f1):
+            ws = get_weapon_spec(f.weapon_id)
+            if f.state == FighterState.BLUE_RELEASE_1 and ws.blue_1_is_thrust and ws.blue_1_hits > 1:
+                sp = ws.blue_1
+                if f.is_active_attack_frame():
+                    hit_slot = (f.state_tick - sp.startup) // 4
+                    if hit_slot > f.multi_hits_done and f.multi_hits_done < ws.blue_1_hits:
+                        f.has_hit_current_swing = False
+                        f.multi_hits_done = hit_slot
+                        # Keep defender vulnerable across all 3 rapid thrusts!
+                        other = f1 if f is f0 else f0
+                        other.iframe_ticks = 0
 
         spec0 = f0.current_attack_spec() if f0.is_active_attack_frame() and not f0.has_hit_current_swing else None
         spec1 = f1.current_attack_spec() if f1.is_active_attack_frame() and not f1.has_hit_current_swing else None
@@ -1704,7 +1818,13 @@ class CombatEngine:
             FighterState.AEGIS_BROKEN,
         ):
             self._enter_hitstun(dfn, spec.hitstun, events)
-            if att.state in (
+            att_ws = get_weapon_spec(att.weapon_id)
+            is_mid_flurry = (
+                att.state == FighterState.BLUE_RELEASE_1
+                and att_ws.blue_1_is_thrust
+                and att.multi_hits_done < att_ws.blue_1_hits - 1
+            )
+            if not is_mid_flurry and att.state in (
                 FighterState.WHITE_3,
                 FighterState.BLUE_RELEASE_1,
                 FighterState.BLUE_RELEASE_2,

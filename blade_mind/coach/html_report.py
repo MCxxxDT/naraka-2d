@@ -100,6 +100,11 @@ class HTMLReportGenerator:
             if ("征神" in summary.ai_mode_name or "道场" in summary.ai_mode_name)
             else f"BO3 比分：{p1_score} : {p2_score}"
         )
+        p1_lbl = html.escape(getattr(summary, "p1_label", "少侠 (P1)"))
+        p2_lbl = html.escape(getattr(summary, "p2_label", "对手 (P2)"))
+        style_source = getattr(summary, "style_source", "gru")
+        style_sec_title = "GRU 在线流派识别画像" if style_source == "gru" else "本局行为流派画像（离线统计）"
+        style_sec_sub = "ONLINE GRU CLASSIFICATION" if style_source == "gru" else "EMPIRICAL PLAYSTYLE PROFILE"
         return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -491,7 +496,7 @@ class HTMLReportGenerator:
   <div class="scroll-wrap">
     <header class="header">
       <div>
-        <div class="brand-kicker">BLADE-MIND · 太刀博弈实验室</div>
+        <div class="brand-kicker">BLADE-MIND · 武侠公平博弈实验室</div>
         <div class="title-row">
           <h1>永劫无间2D · 战局复盘卷</h1>
           <div class="seal">论剑<br/>复盘</div>
@@ -505,6 +510,7 @@ class HTMLReportGenerator:
     </header>
 
     <div class="badges">
+      <span class="badge">对阵：{p1_lbl} vs {p2_lbl}</span>
       <span class="badge">对手模式：{ai_mode_safe}</span>
       <span class="badge {delay_class}">感知延迟：{delay_badge}</span>
       <span class="badge">{dda_state}</span>
@@ -560,15 +566,15 @@ class HTMLReportGenerator:
         {metrics_svg}
       </div>
       <div class="legend-row">
-        <span><span class="legend-dot" style="background: var(--p1-accent);"></span>少侠 (P1)</span>
-        <span><span class="legend-dot" style="background: var(--p2-accent);"></span>对手 (P2)</span>
+        <span><span class="legend-dot" style="background: var(--p1-accent);"></span>{p1_lbl}</span>
+        <span><span class="legend-dot" style="background: var(--p2-accent);"></span>{p2_lbl}</span>
       </div>
     </section>
 
     <section class="section">
       <div class="section-title">
-        <span>GRU 流派识别画像</span>
-        <span class="en-sub">ONLINE STYLE CLASSIFICATION</span>
+        <span>{style_sec_title}</span>
+        <span class="en-sub">{style_sec_sub}</span>
       </div>
       <div class="grid-two">
         <div class="svg-wrap">{style_bars_svg}</div>
@@ -586,7 +592,7 @@ class HTMLReportGenerator:
 
     <footer class="footer">
       <span>《永劫无间2D · BLADE-MIND》离线单文件宣纸战报（零外部 CDN 依赖）</span>
-      <span>白刀 · 蓝蓄 · 红振 · 闪避 · 飞索 · 觉醒</span>
+      <span>横刀 · 长枪 · 拳刃 · 英雄奥义 · 飞索</span>
     </footer>
   </div>
 </body>
@@ -623,7 +629,8 @@ def _build_metrics_comparison_svg(stats) -> str:
         ),
         ("凝血回春", float(stats.heals_completed[0]), float(stats.heals_completed[1]), "#269E66"),
         ("跨层换楼", float(stats.floor_transitions[0]), float(stats.floor_transitions[1]), "#C49236"),
-        ("破罡/剑意", float(stats.aegis_breaks[0] + stats.shrines_claimed[0]), float(stats.aegis_breaks[1] + stats.shrines_claimed[1]), "#5A7698"),
+        ("破罡次数", float(stats.aegis_breaks[0]), float(stats.aegis_breaks[1]), "#7C3AED"),
+        ("剑意碑争夺", float(stats.shrines_claimed[0]), float(stats.shrines_claimed[1]), "#5A7698"),
     ]
 
     width = 860

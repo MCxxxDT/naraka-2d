@@ -93,6 +93,8 @@ class Fighter:
         self.burn_ticks: int = 0
         self.silence_ticks: int = 0
         self.chuangbu_cd: int = 0
+        self.chuangbu_was_charging: bool = False
+        self.multi_hits_done: int = 0
         self.base_dmg_mult: float = 1.0
 
         self.parry_active: bool = False
@@ -151,6 +153,8 @@ class Fighter:
         self.burn_ticks = 0
         self.silence_ticks = 0
         self.chuangbu_cd = 0
+        self.chuangbu_was_charging = False
+        self.multi_hits_done = 0
         self.x = x
         self.y = y
         self.vx = 0.0
@@ -233,7 +237,7 @@ class Fighter:
         hs = get_hero_spec(self.hero_id)
         m = hs.v_speed_mult if self.awakened_ticks > 0 else 1.0
         if self.chill_ticks > 0:
-            m *= 0.72
+            m *= 0.58
         return m
 
     @property
@@ -410,4 +414,5 @@ class Fighter:
             burn_ticks=self.burn_ticks,
             silence_ticks=self.silence_ticks,
             chuangbu_cd=self.chuangbu_cd,
+            chuangbu_was_charging=self.chuangbu_was_charging,
         )

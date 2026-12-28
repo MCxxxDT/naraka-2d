@@ -244,8 +244,14 @@ def _detect_opponent_kind(summary: MatchSummary) -> str:
     has_zero_ms = bool(re.search(r"(?<![0-9])0\s*ms", mode_lower))
     if summary.ai_delay_ms <= 0 or "作弊" in summary.ai_mode_name or "cheat" in mode_lower or has_zero_ms:
         return "cheat_0ms"
-    if "公平" in summary.ai_mode_name or "ppo" in mode_lower or summary.ai_delay_ms >= 150:
+    if "fsm" in mode_lower or "规则" in summary.ai_mode_name or "木人" in summary.ai_mode_name:
+        return "fsm"
+    if "公平深度" in summary.ai_mode_name or "ppo" in mode_lower:
         return "fair_200ms"
+    if "征神" in summary.ai_mode_name or "首领" in summary.ai_mode_name:
+        return "showdown_boss"
+    if "道场" in summary.ai_mode_name:
+        return "dojo"
     return "fsm"
 
 
@@ -298,9 +304,11 @@ def _build_local_review(summary: MatchSummary) -> CoachReview:
 
     # 2. Craft classical Wuxia critique citing exact numbers
     opp_phrase = {
-        "cheat_0ms": "面对 0ms 读帧之敌",
+        "cheat_0ms": "面对 0ms 读帧作弊之敌",
         "fair_200ms": f"与 {summary.ai_delay_ms}ms 公平深度 AI 过招",
-        "fsm": "与定式木人交锋",
+        "showdown_boss": f"迎战「{summary.ai_mode_name}」（{summary.ai_delay_ms}ms 延迟）",
+        "dojo": "在武道道场演练",
+        "fsm": f"与传统规则 FSM（{summary.ai_delay_ms}ms 延迟）交锋",
     }[opp_kind]
 
     if won:
@@ -335,9 +343,10 @@ def _build_local_review(summary: MatchSummary) -> CoachReview:
             f"露绽偏多，反令对手借白刃乘虚而入。"
         )
     else:
+        src_lbl = "GRU 在线识别" if getattr(summary, "style_source", "gru") == "gru" else "离线行为统计"
         style_clause = (
-            f"GRU 判少侠为「{summary.detected_style}」，"
-            f"全场累计交锋 {s.total_ticks / float(TICK_RATE):.1f} 秒，招式尚有打磨空间。"
+            f"{src_lbl}判少侠偏向「{summary.detected_style}」，"
+            f"全场有效交锋 {s.total_ticks / float(TICK_RATE):.1f} 秒，招式尚有打磨空间。"
         )
 
     wuxia_comment = f"{outcome_clause}{style_clause}"

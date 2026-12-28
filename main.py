@@ -270,6 +270,7 @@ class GameApp:
             p1_max_hp=self.showdown.player_level_max_hp,
             p1_dmg_mult=self.showdown.player_level_dmg_mult * p1_supp,
             p2_dmg_mult=boss_supp,
+            p2_name=st.boss_name,
         )
         self._round_pause_ticks = 0
         self._stage_clear_delay = 0
@@ -351,9 +352,25 @@ class GameApp:
             self._custom_opponent = None
             self.current_opponent.reset()
 
+    def _estimate_style_probs_from_stats(self) -> tuple[float, float, float, float]:
+        s = self.engine.stats
+        w = max(0.0, float(s.white_hits[0]))
+        b = max(0.0, float(s.blue_hits[0]))
+        p = max(0.0, float(s.parry_attempts[0]) * 0.9 + float(s.parry_successes[0]) * 1.4)
+        f = max(0.0, float(s.feint_cancels[0]) * 1.2 + float(s.feint_baits[0]) * 2.2)
+        scores = [w + 0.4, b * 1.35 + 0.4, p + 0.4, f + 0.4]
+        tot = sum(scores)
+        return (scores[0] / tot, scores[1] / tot, scores[2] / tot, scores[3] / tot)
+
     def _trigger_post_match_review(self, is_match_final: bool) -> None:
         opp = self.current_opponent
-        style_probs = opp.get_style_probs()
+        is_deep = isinstance(opp, Fair200msPPOAgent)
+        if is_deep:
+            style_probs = opp.get_style_probs()
+            style_source = "gru"
+        else:
+            style_probs = self._estimate_style_probs_from_stats()
+            style_source = "stats"
         top_idx = int(max(range(4), key=lambda i: style_probs[i]))
         dda_lvl, _dda_lbl, delay_ms = opp.get_dda_info()
         label = (
@@ -361,16 +378,27 @@ class GameApp:
             if self.game_mode == GameMode.SHOWDOWN_PVE
             else AI_MODE_LABELS[self.ai_mode]
         )
+        p1_hero = get_hero_spec(self.player_hero_id).name
+        p1_wp = get_weapon_spec(self.player_weapon_id).name
+        p2_hero = (
+            self.showdown.current_stage.boss_name
+            if self.game_mode == GameMode.SHOWDOWN_PVE
+            else get_hero_spec(self.engine.fighters[1].hero_id).name
+        )
+        p2_wp = get_weapon_spec(self.engine.fighters[1].weapon_id).name
         summary = MatchSummary(
             ai_mode_name=label,
             ai_delay_ms=delay_ms,
-            dda_enabled=self.dda_enabled and self.ai_mode == AIMode.FAIR_200MS_PPO,
+            dda_enabled=self.dda_enabled and is_deep,
             dda_level=dda_lvl,
             detected_style=STYLE_NAMES_CN[top_idx],
             style_probs=style_probs,
             stats=self.engine.stats,
             is_match_final=is_match_final,
             timestamp=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            style_source=style_source,
+            p1_label=f"{p1_hero} · {p1_wp}",
+            p2_label=f"{p2_hero} · {p2_wp}",
         )
         self.coach.request_review(summary, auto_export_html=True)
 

@@ -61,6 +61,7 @@ class FighterState(IntEnum):
     KO = 18
     HEALING = 19
     AEGIS_BROKEN = 20
+    CHUANG_BU = 21
 
 
 class AIMode(IntEnum):
@@ -250,6 +251,7 @@ class FighterSnapshot:
     burn_ticks: int = 0
     silence_ticks: int = 0
     chuangbu_cd: int = 0
+    chuangbu_was_charging: bool = False
 
 
 @dataclass(frozen=True)
@@ -331,6 +333,9 @@ class MatchSummary:
     stats: RoundStats
     is_match_final: bool = True
     timestamp: str = ""
+    style_source: str = "gru"   # "gru" (PPO online) | "stats" (FSM/Cheat/Showdown empirical)
+    p1_label: str = "少侠 (P1)"
+    p2_label: str = "对手 (P2)"
 
 
 @dataclass
