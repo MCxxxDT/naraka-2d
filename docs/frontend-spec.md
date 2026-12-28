@@ -28,6 +28,14 @@ UI 只有黑白灰毛玻璃，颜色只属于游戏内容；界面靠画面说�
 - 定版文件（512×512）：hero_ninghongye.jpg（B 版）、hero_jicanghai.jpg、hero_guqinghan.jpg，位于 assets/images/，代码已按此路径加载，零代码改动。
 - 旧水墨版与半写实版已备份，不再使用。
 
+## 3.5 武器规格（2026-12-29 修正，旧图标作废）
+- 旧图标错误（PR #11 中的 weapon_hengdao.jpg / weapon_spear.jpg）：横刀画成了双刃长剑，长枪视觉长度短于横刀。**三张武器图标全部替换**，新图在 weapon-fix/，待更新进 PR #11（未覆盖 latest/、未推送）。
+- 唐横刀：直脊单刃，**不是长剑（无双刃、无剑脊、无尖头）、不是弯刀**。刃约 70–80cm + 柄约 20cm，全长约 95cm；切刃/斜切刀尖、小圆盘镡、环首。图标 weapon_hengdao.jpg 384×384。
+- 长枪：全长约 280cm（枪杆约 250cm + 叶形枪头约 30cm），红缨，视觉长度约横刀 2.9 倍。图标改**宽幅 768×384**（weapon_spear.jpg）——方形画布必然把长枪缩短，UI 武器槽需支持宽幅或等比缩放留黑边，不得拉伸。
+- 拳刃：双持三爪短兵，全长约 35cm，三者最短。图标 weapon_fist_blade.jpg 384×384。
+- 游戏内精灵比例（角色高约 80px）：横刀约 55px、长枪约 160px、拳刃约 25px。旧 mockup 代码 maps_v2.py 中长枪 86 / 横刀 58 且横刀画成弯刀，同样错误，落地时按此修正、横刀改直刃。
+- 比例图：weapon-fix/weapon-scale-sheet.png（1280×720，真实 cm 比例 + 精灵 px 比例）。
+
 ## 4. 界面架构（pygame 内）
 - 场景栈：每屏一个 Scene（enter/exit/update/render/handle），暂停/背包/魂冢/传送门确认做 overlay 压栈，替代枚举 + if/elif 分发。
 - 组件层：Button/Card/Slider/Toggle/Tabs/毛玻璃面板统一组件，含 hover/pressed/disabled/键盘焦点态；界面只组合组件，不手算每个 Rect。
