@@ -43,14 +43,14 @@ def test_spacious_arena_and_six_floor_topology() -> None:
     """Arena diameter must offer real dodge/spacing room and all 6 floors must be reachable."""
     assert ARENA_RADIUS >= 500.0
     assert (ARENA_RADIUS * 2.0) / WHITE_1.range_px >= 10.0
-    assert NUM_FLOORS == 6
+    assert NUM_FLOORS == 8
     assert len(SHOWDOWN_STAGES) == 6
     assert len(SOULJADE_CATALOG) == 9
 
-    # Walk full chain 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 0 and reverse portals via CombatEngine
+    # Walk full chain 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 -> 0 via CombatEngine
     eng = CombatEngine(seed=101)
     eng.reset(seed=101, single_round=True, start_floor=0, multi_floor=True)
-    for cur in range(5):
+    for cur in range(7):
         nxt = cur + 1
         portal = find_portal_toward_floor(cur, nxt)
         assert portal is not None and portal.target_floor == nxt
@@ -61,13 +61,20 @@ def test_spacious_arena_and_six_floor_topology() -> None:
         assert snap.fighters[0].floor == nxt
         assert any(e.event_type == EventType.FLOOR_CHANGE for e in evs)
 
-    # 5F sky eave drop -> 0F courtyard
-    drop_5 = next(p for p in FLOOR_LAYOUTS[5].portals if p.target_floor == 0)
-    eng.fighters[0].floor = 5
-    eng.fighters[0].floor_cd = 0
-    eng.fighters[0].x, eng.fighters[0].y = drop_5.x, drop_5.y
-    snap, _ = eng.step(ActionCommand(), ActionCommand())
-    assert snap.fighters[0].floor == 0
+    # Strict adjacent-floor invariant (v4.1): NO multi-floor jumps anywhere!
+    for fid in range(NUM_FLOORS):
+        for p in FLOOR_LAYOUTS[fid].portals:
+            assert abs(p.target_floor - fid) == 1, f"Non-adjacent portal {p.portal_id}: {fid} -> {p.target_floor}"
+    # Walk back down 7 -> 6 -> ... -> 0
+    for cur in range(NUM_FLOORS - 1, 0, -1):
+        nxt = cur - 1
+        portal = find_portal_toward_floor(cur, nxt)
+        assert portal is not None and portal.target_floor == nxt
+        eng.fighters[0].floor = cur
+        eng.fighters[0].floor_cd = 0
+        eng.fighters[0].x, eng.fighters[0].y = portal.x, portal.y
+        snap, _ = eng.step(ActionCommand(), ActionCommand())
+        assert snap.fighters[0].floor == nxt
 
     # F2 LOS helper MUST respect indoor walls (1F folding screen, 2F tea table)
     assert line_intersects_any_pillar(480.0, 120.0, 480.0, 280.0, floor_id=1) is True
@@ -190,7 +197,7 @@ def test_six_stage_showdown_victory_flow_and_dda_reset() -> None:
     app.start_showdown_mode()
     assert app.showdown.total_stages == 6
 
-    # Clear stages 1..5
+    # Clear stages 1..5 (stepping victory settle delay & Souljade anti-misclick lock)
     for idx in range(5):
         assert app.showdown.current_stage.stage_index == idx + 1
         app.engine.stats.white_hits[0] = 6
@@ -199,8 +206,15 @@ def test_six_stage_showdown_victory_flow_and_dda_reset() -> None:
         app.engine._check_round_end([])
         app._arena = app.engine.get_snapshot()
         app.step_frame(events=[])
+        assert app.screen_state == ScreenState.IN_GAME and app._stage_clear_delay > 0
+        for _ in range(app._stage_clear_delay + 2):
+            app.step_frame(events=[])
         assert app.screen_state == ScreenState.SOULJADE_PICK
         assert app.showdown.habit_profile.rounds_observed == idx + 1
+        # Keep player within soft-gate range to verify full 6-stage ascent
+        app.showdown.player_level = max(app.showdown.player_level, SHOWDOWN_STAGES[idx + 1].req_level - 2)
+        for _ in range(44):
+            app.step_frame(events=[])
         app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1)])
         assert app.screen_state == ScreenState.IN_GAME
 
@@ -287,7 +301,7 @@ def test_zero_pygame_import_in_core_engine_ai_coach_and_lazy_audio() -> None:
         "import blade_mind.core, blade_mind.engine, blade_mind.ai, blade_mind.coach; "
         "from blade_mind.client.audio import _recipes; "
         "assert 'pygame' not in sys.modules, 'pygame leaked!'; "
-        "assert len(_recipes()) == 31, f'Expected 31 SFX, got {len(_recipes())}'"
+        "assert len(_recipes()) == 35, f'Expected 35 SFX, got {len(_recipes())}'"
     )
     res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr

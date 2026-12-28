@@ -12,6 +12,7 @@ from typing import Dict, List, Optional
 import pygame
 
 from blade_mind.ai import (
+    BackgroundBossTrainer,
     Cheat0msAgent,
     Fair200msPPOAgent,
     RuleFSMAgent,
@@ -19,6 +20,7 @@ from blade_mind.ai import (
 from blade_mind.client import GameScreens, InkRenderer, InputHandler, SoundManager
 from blade_mind.coach import AsyncLLMCoach
 from blade_mind.core.config import (
+    INTERACT_RADIUS_PX,
     ROUND_END_BANNER_TICKS,
     STYLE_NAMES_CN,
     TICK_RATE,
@@ -26,20 +28,32 @@ from blade_mind.core.config import (
     WINDOW_WIDTH,
 )
 from blade_mind.core.features import BaseAgent
+from blade_mind.core.heroes import DEFAULT_HERO_ID, get_hero_spec
 from blade_mind.core.types import (
     ActionCommand,
     AIMode,
     ArenaSnapshot,
     CoachReview,
     CombatEvent,
+    EventType,
     GameMode,
     MatchSummary,
     ScreenState,
     TelemetrySnapshot,
 )
+from blade_mind.core.weapons import DEFAULT_WEAPON_ID, get_weapon_display_name, get_weapon_spec
 from blade_mind.core.world_map import NUM_FLOORS
-from blade_mind.engine import CombatEngine, DojoTutorial, ShowdownCampaign
+from blade_mind.engine import (
+    CombatEngine,
+    DojoTutorial,
+    PlayerInventory,
+    ShowdownCampaign,
+    TowerBossSpec,
+    build_tower_floor_boss,
+    roll_boss_loot,
+)
 from blade_mind.engine.showdown import SHOWDOWN_STAGES
+from blade_mind.engine.tower import MAX_EQUIPPED_SOULJADES
 
 AI_MODE_LABELS: Dict[AIMode, str] = {
     AIMode.RULE_FSM: "传统规则 FSM (200ms)",
@@ -48,6 +62,14 @@ AI_MODE_LABELS: Dict[AIMode, str] = {
 }
 
 ROUND_READY_GRACE_TICKS: int = 40  # ~0.67s human readiness grace
+STAGE_CLEAR_DELAY_TICKS: int = 96  # ~1.6s dramatic slow-mo victory beat before Souljade pick
+SOULJADE_LOCK_TICKS: int = 42      # ~0.7s input grace lock inside Souljade screen
+DOJO_AI_MODES = (
+    ("dojo_dummy", "木桩(关AI)"),
+    ("dojo_blue", "慢速蓝斩"),
+    ("dojo_parry", "振刀陪练"),
+    ("balanced", "实战切磋"),
+)
 
 
 class GameApp:
@@ -75,7 +97,7 @@ class GameApp:
         pygame.init()
         self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
         if not headless:
-            pygame.display.set_caption("永劫无间2D · BLADE-MIND v2.5  (200ms 公平太刀博弈 AI)")
+            pygame.display.set_caption("永劫无间2D · BLADE-MIND v3.2  (200ms 公平武侠博弈 AI)")
             try:
                 pygame.key.stop_text_input()
             except pygame.error:
@@ -112,11 +134,45 @@ class GameApp:
         self.screens.setup_dda = dda_enabled
         self.screens.setup_spectator = spectator
 
-        # Showdown campaign & Dojo tutorial controllers
-        self.showdown = ShowdownCampaign(seed=seed or 2026)
+        # Showdown campaign & Dojo tutorial controllers (save locally when interactive!)
+        self.showdown = ShowdownCampaign(seed=seed or 2026, save_path=None if headless else "reports/showdown_save.json")
         self.dojo = DojoTutorial()
+        self.dojo_ai_mode_idx: int = 0  # Default to dummy (AI OFF) for free skill/weapon testing!
+        self.player_hero_id: str = self.showdown.selected_hero_id or DEFAULT_HERO_ID
+        self.player_weapon_id: str = self.showdown.selected_weapon_id or DEFAULT_WEAPON_ID
+        # v4.0 Infinite Tower, Inventory/Backpack & Silent Background Boss Trainer
+        self.inventory: PlayerInventory = (
+            PlayerInventory.from_dict(self.showdown.tower_inventory_data)
+            if self.showdown.tower_inventory_data
+            else PlayerInventory()
+        )
+        self.inventory.sync_jades_from_owned(self.showdown.owned_jades)
+        self.boss_trainer: BackgroundBossTrainer = BackgroundBossTrainer(
+            log_path=None if headless else "reports/boss_training_log.json"
+        )
+        self.tower_mode: bool = False
+        self.tower_floor: int = max(1, self.showdown.tower_next_floor)
+        self._tower_hp: float = (
+            self.showdown.tower_saved_hp
+            if self.showdown.tower_saved_hp > 0
+            else self.showdown.player_level_max_hp
+        )
+        self._tower_heals: int = self.showdown.tower_saved_heals
+        self._tower_grapples: int = self.showdown.tower_saved_grapples
+        self._tower_cleared_awaiting_exit: bool = False
+        self._tower_loot_data: Optional[Dict[str, object]] = None
+        self._tower_loot_drop_id: int = -1
+        self._return_to_loot_box: bool = False
+        self._current_tower_boss: Optional[TowerBossSpec] = None
+        self.engine.on_pickup_weapon = self._handle_weapon_pickup
+        self.engine.on_drop_weapon = self._handle_weapon_drop
+        self.screens.setup_hero_id = self.player_hero_id
+        self.screens.setup_weapon_id = self.player_weapon_id
         self._cleared_stage_title: str = ""
         self._next_stage_title: str = ""
+        self._stage_clear_delay: int = 0
+        self._defeat_xp_awarded: bool = False
+        self._current_suppression_gap: int = 0
 
         # Opponent agent instances
         self._opponents: Dict[AIMode, BaseAgent] = {
@@ -165,9 +221,22 @@ class GameApp:
         debug: Optional[bool] = None,
         dda: Optional[bool] = None,
         spectator: Optional[bool] = None,
+        hero_id: Optional[str] = None,
+        weapon_id: Optional[str] = None,
     ) -> None:
         self.game_mode = GameMode.DUEL_1V1
+        self.tower_mode = False
+        self._tower_cleared_awaiting_exit = False
+        self._tower_loot_data = None
+        self._tower_loot_drop_id = -1
+        self._return_to_loot_box = False
         self._custom_opponent = None
+        if hero_id is not None:
+            self.player_hero_id = hero_id
+            self.screens.setup_hero_id = hero_id
+        if weapon_id is not None:
+            self.player_weapon_id = weapon_id
+            self.screens.setup_weapon_id = weapon_id
         if ai_mode is not None:
             self.ai_mode = ai_mode
         if start_floor is not None:
@@ -189,11 +258,286 @@ class GameApp:
         self.screen_state = ScreenState.IN_GAME
         self.restart_match()
 
-    def start_showdown_mode(self) -> None:
+    def _handle_weapon_drop(self, fighter_id: int, weapon_id: str, rarity: str) -> None:
+        if fighter_id != 0 or self.game_mode == GameMode.DOJO_TUTORIAL:
+            return
+        # Remove the parried-out weapon from the active inventory slot immediately!
+        slot_idx = self.inventory.active_slot
+        if 0 <= slot_idx < 2:
+            self.inventory.slots[slot_idx] = None
+        if self.tower_mode:
+            self.showdown.tower_inventory_data = self.inventory.to_dict()
+            self.showdown.save_progress()
+
+    def _handle_weapon_pickup(self, fighter_id: int, weapon_id: str, rarity: str, replaced: Optional[tuple]) -> None:
+        if fighter_id != 0:
+            return
+        from blade_mind.engine.tower import WeaponItem
+        slot_idx = self.inventory.active_slot
+        cur = self.inventory.slots[slot_idx]
+        if cur is not None and (cur.weapon_id, cur.rarity) != (weapon_id, rarity) and replaced is not None:
+            res = self.inventory.add_weapon(replaced[0], replaced[1], auto_equip_empty=True)
+            if res == "full":
+                f0 = self.engine.fighters[0]
+                self.engine.spawn_ground_drop(
+                    kind="weapon", floor=f0.floor, x=f0.x + 36.0, y=f0.y,
+                    weapon_id=replaced[0], rarity=replaced[1], owner_id=0,
+                    label=get_weapon_display_name(replaced[0], replaced[1]),
+                )
+        self.inventory.slots[slot_idx] = WeaponItem(weapon_id, rarity)
+        self.player_weapon_id = weapon_id
+        if self.tower_mode:
+            self.showdown.tower_inventory_data = self.inventory.to_dict()
+            self.showdown.save_progress()
+
+    def swap_weapon_slot(self, slot_idx: int) -> bool:
+        item = self.inventory.swap_slot(slot_idx)
+        if item is None:
+            return False
+        f0 = self.engine.fighters[0]
+        f0.weapon_id = item.weapon_id
+        f0.weapon_rarity = item.rarity
+        f0.is_unarmed = False
+        f0.active_slot = slot_idx
+        self.player_weapon_id = item.weapon_id
+        self._arena = self.engine.get_snapshot()
+        self.sound.play("ui_click")
+        return True
+
+    def drop_active_player_weapon(self) -> bool:
+        f0 = self.engine.fighters[0]
+        if f0.is_unarmed:
+            return False
+        dropped = self.inventory.drop_active_weapon()
+        wid = dropped.weapon_id if dropped is not None else f0.weapon_id
+        rar = dropped.rarity if dropped is not None else f0.weapon_rarity
+        self.engine.spawn_ground_drop(
+            kind="weapon", floor=f0.floor, x=f0.x + 38.0, y=f0.y,
+            weapon_id=wid, rarity=rar, owner_id=0,
+            label=get_weapon_display_name(wid, rar),
+        )
+        f0.is_unarmed = True
+        f0.weapon_id = "unarmed"
+        self._arena = self.engine.get_snapshot()
+        return True
+
+    def start_tower_mode(
+        self,
+        start_floor: Optional[int] = None,
+        keep_inventory: bool = False,
+        resume: bool = True,
+    ) -> None:
+        self.game_mode = GameMode.SHOWDOWN_PVE
+        self.tower_mode = True
+        self.spectator_mode = False
+        self.slow_motion = self.screens.default_slowmo
+        if start_floor is not None:
+            self.tower_floor = max(1, int(start_floor))
+            if not keep_inventory:
+                self.inventory.reset_for_tower(self.player_weapon_id, "white", keep_jades=True)
+                self._tower_hp = self.showdown.player_level_max_hp
+                self._tower_heals = 2
+                self._tower_grapples = 3
+        elif resume:
+            if self.showdown.tower_inventory_data:
+                self.inventory = PlayerInventory.from_dict(self.showdown.tower_inventory_data)
+            self.tower_floor = max(1, self.showdown.tower_next_floor)
+            self._tower_hp = (
+                self.showdown.tower_saved_hp
+                if (self.showdown.tower_last_status == "cleared" and self.showdown.tower_saved_hp > 0)
+                else self.showdown.player_level_max_hp
+            )
+            self._tower_heals = max(2, self.showdown.tower_saved_heals) if self.showdown.tower_last_status == "dead" else self.showdown.tower_saved_heals
+            self._tower_grapples = max(3, self.showdown.tower_saved_grapples) if self.showdown.tower_last_status == "dead" else self.showdown.tower_saved_grapples
+        else:
+            # Fresh Tower run from Floor 1 (preserves Player Level, Best Floor & Souljade collection!)
+            self.showdown.reset_tower_progress(full_hp=self.showdown.player_level_max_hp)
+            self.inventory.reset_for_tower(self.player_weapon_id, "white", keep_jades=True)
+            self.tower_floor = 1
+            self._tower_hp = self.showdown.player_level_max_hp
+            self._tower_heals = 2
+            self._tower_grapples = 3
+        self.inventory.sync_jades_from_owned(self.showdown.owned_jades)
+        self._load_tower_floor()
+        self.screen_state = ScreenState.IN_GAME
+
+    def _claim_tower_loot(self) -> None:
+        if not self._tower_loot_data or self._tower_loot_data.get("taken", False):
+            return
+        self._tower_loot_data["taken"] = True
+        w_id = str(self._tower_loot_data.get("weapon_id", DEFAULT_WEAPON_ID))
+        w_rar = str(self._tower_loot_data.get("rarity", "white"))
+        f0 = self.engine.fighters[0]
+        if not self._tower_loot_data.get("weapon_taken", False):
+            self._tower_loot_data["weapon_taken"] = True
+            res = self.inventory.add_weapon(w_id, w_rar)
+            if res == "full":
+                # NEVER silently delete a dropped weapon when the 8-slot bag is full!
+                lbl = get_weapon_display_name(w_id, w_rar)
+                self.engine.spawn_ground_drop(
+                    kind="weapon", floor=f0.floor, x=f0.x + 44.0, y=f0.y,
+                    weapon_id=w_id, rarity=w_rar, owner_id=-1, label=lbl,
+                )
+                self._tower_loot_data["overflow_msg"] = f"背包已满，{lbl} 已掉落地面（可 [Tab] 清理后 [E] 拾回）！"
+        jade_spec = self._tower_loot_data.get("jade_spec")
+        if jade_spec is not None:
+            jid = jade_spec.jade_id
+            if jid not in self.showdown.owned_jades:
+                self.showdown.owned_jades.append(jid)
+            self.inventory.add_jade(jid)
+        else:
+            self.showdown.grant_bonus_xp(120)
+        f0.heal_charges = min(6, f0.heal_charges + int(self._tower_loot_data.get("pills", 1)))
+        f0.grapple_charges = min(f0.grapple_max_charges + 2, f0.grapple_charges + int(self._tower_loot_data.get("spools", 2)))
+        f0.heal(float(self._tower_loot_data.get("medkit_hp", 220)))
+        f0.souljades = tuple(self.inventory.equipped_jades[:MAX_EQUIPPED_SOULJADES])
+        self._tower_hp = max(1.0, f0.hp)
+        self._tower_heals = f0.heal_charges
+        self._tower_grapples = f0.grapple_charges
+        # Remove the opened loot_box tomb from the floor!
+        if self._tower_loot_drop_id >= 0:
+            self.engine._ground_drops = [
+                d for d in self.engine._ground_drops if d.drop_id != self._tower_loot_drop_id
+            ]
+        self._arena = self.engine.get_snapshot()
+        self.showdown.save_tower_checkpoint(
+            next_floor=self.tower_floor + 1,
+            status="cleared",
+            hp=self._tower_hp,
+            heals=self._tower_heals,
+            grapples=self._tower_grapples,
+            inventory_dict=self.inventory.to_dict(),
+        )
+
+    def _swap_loot_weapon_into_active(self) -> None:
+        if not self._tower_loot_data or self._tower_loot_data.get("weapon_taken", False):
+            return
+        from blade_mind.engine.tower import WeaponItem
+        w_id = str(self._tower_loot_data.get("weapon_id", DEFAULT_WEAPON_ID))
+        w_rar = str(self._tower_loot_data.get("rarity", "white"))
+        slot_idx = self.inventory.active_slot
+        old = self.inventory.slots[slot_idx]
+        self.inventory.slots[slot_idx] = WeaponItem(w_id, w_rar)
+        self._tower_loot_data["weapon_taken"] = True
+        f0 = self.engine.fighters[0]
+        f0.weapon_id = w_id
+        f0.weapon_rarity = w_rar
+        f0.is_unarmed = False
+        self.player_weapon_id = w_id
+        if old is not None:
+            res = self.inventory.add_weapon(old.weapon_id, old.rarity, auto_equip_empty=True)
+            if res == "full":
+                self.engine.spawn_ground_drop(
+                    kind="weapon", floor=f0.floor, x=f0.x + 42.0, y=f0.y,
+                    weapon_id=old.weapon_id, rarity=old.rarity, owner_id=0,
+                    label=old.display_name,
+                )
+                self._tower_loot_data["overflow_msg"] = f"已换上 {get_weapon_display_name(w_id, w_rar)}，原 {old.display_name} 已掉落地面！"
+        self._arena = self.engine.get_snapshot()
+        self.showdown.tower_inventory_data = self.inventory.to_dict()
+        self.showdown.save_progress()
+
+    def _save_tower_state_on_exit(self) -> None:
+        if not self.tower_mode:
+            return
+        if self._tower_cleared_awaiting_exit:
+            self._claim_tower_loot()
+            self.showdown.save_tower_checkpoint(
+                next_floor=self.tower_floor + 1,
+                status="cleared",
+                hp=max(1.0, self.engine.fighters[0].hp),
+                heals=self.engine.fighters[0].heal_charges,
+                grapples=self.engine.fighters[0].grapple_charges,
+                inventory_dict=self.inventory.to_dict(),
+            )
+        elif self._arena.match_over and self._arena.match_winner != 0:
+            self.showdown.save_tower_checkpoint(
+                next_floor=self.tower_floor,
+                status="dead",
+                hp=self.showdown.player_level_max_hp,
+                heals=max(2, self.engine.fighters[0].heal_charges),
+                grapples=max(3, self.engine.fighters[0].grapple_charges),
+                inventory_dict=self.inventory.to_dict(),
+            )
+        else:
+            self.showdown.save_tower_checkpoint(
+                next_floor=self.tower_floor,
+                status="cleared",
+                hp=max(1.0, self.engine.fighters[0].hp),
+                heals=self.engine.fighters[0].heal_charges,
+                grapples=self.engine.fighters[0].grapple_charges,
+                inventory_dict=self.inventory.to_dict(),
+            )
+
+    def _load_tower_floor(self) -> None:
+        plan = self.boss_trainer.latest_plan
+        spec = build_tower_floor_boss(self.tower_floor, counter_plan=plan)
+        self._current_tower_boss = spec
+        self._start_floor = spec.theme_floor_id
+        self._tower_cleared_awaiting_exit = False
+        self._tower_loot_data = None
+        self._tower_loot_drop_id = -1
+        self._current_suppression_gap = 0
+        self.inventory.sync_jades_from_owned(self.showdown.owned_jades)
+        if spec.ai_preset == "ppo":
+            self.ai_mode = AIMode.FAIR_200MS_PPO
+            self._custom_opponent = None
+            fair = self._opponents[AIMode.FAIR_200MS_PPO]
+            if isinstance(fair, Fair200msPPOAgent):
+                fair.set_habit_profile(self.showdown.habit_profile)
+                fair.vision_range = spec.vision_range
+                fair.reset_match()
+        else:
+            self.ai_mode = AIMode.RULE_FSM
+            self._custom_opponent = RuleFSMAgent(
+                style=spec.ai_preset,
+                seed=900 + spec.tower_floor,
+                habit_profile=self.showdown.habit_profile,
+                vision_range=spec.vision_range,
+            )
+        active = self.inventory.active_weapon
+        p1_w = active.weapon_id if active is not None else "unarmed"
+        p1_r = active.rarity if active is not None else "white"
+        self._arena = self.engine.reset(
+            single_round=True,
+            start_floor=spec.theme_floor_id,
+            multi_floor=True,
+            p1_souljades=self.inventory.equipped_jades[:MAX_EQUIPPED_SOULJADES],
+            boss_aegis=spec.boss_aegis,
+            boss_hp=spec.boss_hp,
+            max_unlocked_floor=spec.theme_floor_id,  # Portal opens after Boss defeated!
+            p1_hero=self.player_hero_id,
+            p1_weapon=p1_w,
+            p1_weapon_rarity=p1_r,
+            p2_hero=spec.boss_hero_id,
+            p2_weapon=spec.boss_weapon_id,
+            p2_weapon_rarity=spec.boss_rarity,
+            p1_max_hp=self.showdown.player_level_max_hp,
+            p1_start_hp=self._tower_hp,
+            p1_start_heals=self._tower_heals,
+            p1_start_grapples=self._tower_grapples,
+            p1_dmg_mult=self.showdown.player_level_dmg_mult,
+            p2_dmg_mult=spec.boss_dmg_mult,
+            p2_name=spec.boss_name,
+            require_interact_for_portal=True,
+        )
+        self._round_pause_ticks = 0
+        self._stage_clear_delay = 0
+        self._defeat_xp_awarded = False
+        self._ready_ticks = 0 if self.headless else ROUND_READY_GRACE_TICKS
+        self._review_requested_for_match = False
+        self._latest_review = None
+        self._sim_accumulator = 0.0
+        self._reset_agents_for_round()
+
+    def start_showdown_mode(self, keep_level: bool = False) -> None:
+        self.tower_mode = False
         self.game_mode = GameMode.SHOWDOWN_PVE
         self.spectator_mode = False
         self.slow_motion = self.screens.default_slowmo
-        self.showdown.reset()
+        self.showdown.reset(keep_level=keep_level)
+        self.showdown.selected_hero_id = self.player_hero_id
+        self.showdown.selected_weapon_id = self.player_weapon_id
         fair = self._opponents[AIMode.FAIR_200MS_PPO]
         if isinstance(fair, Fair200msPPOAgent):
             fair.set_habit_profile(self.showdown.habit_profile)
@@ -201,9 +545,26 @@ class GameApp:
         self._load_showdown_stage()
         self.screen_state = ScreenState.IN_GAME
 
+    def start_showdown_stage(self, stage_idx: int) -> bool:
+        target = self.showdown.stage_idx if stage_idx < 0 else stage_idx
+        if not self.showdown.can_enter_stage(target):
+            return False
+        self.tower_mode = False
+        self.game_mode = GameMode.SHOWDOWN_PVE
+        self.spectator_mode = False
+        self.slow_motion = self.screens.default_slowmo
+        self.showdown.stage_idx = target
+        self.showdown.selected_hero_id = self.player_hero_id
+        self.showdown.selected_weapon_id = self.player_weapon_id
+        self._load_showdown_stage()
+        self.screen_state = ScreenState.IN_GAME
+        return True
+
     def _load_showdown_stage(self) -> None:
         st = self.showdown.current_stage
         self._start_floor = st.floor_id
+        _status, gap, p1_supp, boss_supp = self.showdown.check_stage_access(self.showdown.stage_idx)
+        self._current_suppression_gap = gap if _status == "suppressed" else 0
         if st.ai_preset == "ppo":
             self.ai_mode = AIMode.FAIR_200MS_PPO
             self._custom_opponent = None
@@ -218,15 +579,28 @@ class GameApp:
                 seed=600 + st.stage_index,
                 habit_profile=self.showdown.habit_profile,
             )
+        self.inventory.sync_jades_from_owned(self.showdown.owned_jades)
         self._arena = self.engine.reset(
             single_round=True,
             start_floor=st.floor_id,
             multi_floor=True,
-            p1_souljades=self.showdown.owned_jades,
+            p1_souljades=self.inventory.equipped_jades[:MAX_EQUIPPED_SOULJADES],
             boss_aegis=st.boss_aegis,
             boss_hp=st.boss_hp,
+            max_unlocked_floor=self.showdown.max_unlocked_floor,
+            p1_hero=self.player_hero_id,
+            p1_weapon=self.player_weapon_id,
+            p2_hero=st.boss_hero_id,
+            p2_weapon=st.boss_weapon_id,
+            p1_max_hp=self.showdown.player_level_max_hp,
+            p1_dmg_mult=self.showdown.player_level_dmg_mult * p1_supp,
+            p2_dmg_mult=boss_supp,
+            p2_name=st.boss_name,
+            require_interact_for_portal=not self.headless,
         )
         self._round_pause_ticks = 0
+        self._stage_clear_delay = 0
+        self._defeat_xp_awarded = False
         self._ready_ticks = 0 if self.headless else ROUND_READY_GRACE_TICKS
         self._review_requested_for_match = False
         self._latest_review = None
@@ -235,37 +609,82 @@ class GameApp:
 
     def start_dojo_mode(self) -> None:
         self.game_mode = GameMode.DOJO_TUTORIAL
+        self.tower_mode = False
+        self._tower_cleared_awaiting_exit = False
+        self._tower_loot_data = None
+        self._tower_loot_drop_id = -1
+        self._return_to_loot_box = False
+        self._current_tower_boss = None
+        self.dojo_ai_mode_idx = 0  # ALWAYS start Dojo with stationary dummy (AI OFF)!
         self.spectator_mode = False
         self.slow_motion = False
         self.dojo.reset()
         self._load_dojo_step()
         self.screen_state = ScreenState.IN_GAME
 
+    def cycle_dojo_ai_mode(self) -> None:
+        self.dojo_ai_mode_idx = (self.dojo_ai_mode_idx + 1) % len(DOJO_AI_MODES)
+        preset, _lbl = DOJO_AI_MODES[self.dojo_ai_mode_idx]
+        self._custom_opponent = RuleFSMAgent(style=preset, seed=850 + self.dojo_ai_mode_idx)
+        self._custom_opponent.reset()
+
+    def refill_dojo_resources(self) -> None:
+        for f in self.engine.fighters:
+            f.hp = f.max_hp
+            f.stamina = f.max_stamina
+            f.rage = f.max_rage
+            f.break_cd = 0
+            f.grapple_charges = f.grapple_max_charges
+            f.grapple_cd = 0
+            f.heal_charges = 3
+            f.chill_ticks = 0
+            f.burn_ticks = 0
+            f.silence_ticks = 0
+            f.frozen_ticks = 0
+            f.ice_block_ticks = 0
+            f.tether_ticks = 0
+        self._arena = self.engine.get_snapshot()
+
     def _load_dojo_step(self) -> None:
         step = self.dojo.current_step
         self._start_floor = 0
         self.ai_mode = AIMode.RULE_FSM
-        self._custom_opponent = RuleFSMAgent(style=step.bot_preset, seed=800 + step.step_num)
+        preset, _lbl = DOJO_AI_MODES[self.dojo_ai_mode_idx]
+        self._custom_opponent = RuleFSMAgent(style=preset, seed=800 + step.step_num + self.dojo_ai_mode_idx * 10)
         self._arena = self.engine.reset(
             single_round=True,
             start_floor=0,
             multi_floor=True,
-            boss_aegis=200.0 if step.step_num == 2 else 0.0,
+            boss_aegis=200.0 if (step.step_num == 2 or preset == "dojo_dummy") else 0.0,
+            p1_hero=self.player_hero_id,
+            p1_weapon=self.player_weapon_id,
+            p2_hero="ning_hongye",
+            p2_weapon="hengdao",
+            p2_name="训练木桩" if preset == "dojo_dummy" else "道场陪练",
         )
-        self._ready_ticks = 20 if not self.headless else 0
+        if preset == "dojo_dummy":
+            # Start Dojo dummy mode with full rage so user can test V ultimates & F skills immediately!
+            self.refill_dojo_resources()
+        self._ready_ticks = 0 if (self.headless or preset == "dojo_dummy") else 20
+        self._stage_clear_delay = 0
+        self._defeat_xp_awarded = False
         self._review_requested_for_match = False
         self._latest_review = None
         self._reset_agents_for_round()
 
     def restart_match(self) -> None:
         if self.game_mode == GameMode.SHOWDOWN_PVE:
+            if self.tower_mode:
+                self._load_tower_floor()
+                return
             is_final_clear = (
                 self._arena.match_over
                 and self._arena.match_winner == 0
                 and self.showdown.stage_idx + 1 >= self.showdown.total_stages
             )
             if is_final_clear:
-                self.start_showdown_mode()
+                # Preserve earned Level/XP when restarting Showdown after clearing Stage 6!
+                self.start_showdown_mode(keep_level=True)
                 return
             self._load_showdown_stage()
             return
@@ -279,8 +698,14 @@ class GameApp:
             single_round=False,
             start_floor=self._start_floor,
             multi_floor=True,
+            p1_hero=self.player_hero_id,
+            p1_weapon=self.player_weapon_id,
+            require_interact_for_portal=not self.headless,
         )
+        self._current_suppression_gap = 0
         self._round_pause_ticks = 0
+        self._stage_clear_delay = 0
+        self._defeat_xp_awarded = False
         self._ready_ticks = 0 if (self.headless or self.spectator_mode) else ROUND_READY_GRACE_TICKS
         self._review_requested_for_match = False
         self._latest_review = None
@@ -295,9 +720,25 @@ class GameApp:
             self._custom_opponent = None
             self.current_opponent.reset()
 
+    def _estimate_style_probs_from_stats(self) -> tuple[float, float, float, float]:
+        s = self.engine.stats
+        w = max(0.0, float(s.white_hits[0]))
+        b = max(0.0, float(s.blue_hits[0]))
+        p = max(0.0, float(s.parry_attempts[0]) * 0.9 + float(s.parry_successes[0]) * 1.4)
+        f = max(0.0, float(s.feint_cancels[0]) * 1.2 + float(s.feint_baits[0]) * 2.2)
+        scores = [w + 0.4, b * 1.35 + 0.4, p + 0.4, f + 0.4]
+        tot = sum(scores)
+        return (scores[0] / tot, scores[1] / tot, scores[2] / tot, scores[3] / tot)
+
     def _trigger_post_match_review(self, is_match_final: bool) -> None:
         opp = self.current_opponent
-        style_probs = opp.get_style_probs()
+        is_deep = isinstance(opp, Fair200msPPOAgent)
+        if is_deep:
+            style_probs = opp.get_style_probs()
+            style_source = "gru"
+        else:
+            style_probs = self._estimate_style_probs_from_stats()
+            style_source = "stats"
         top_idx = int(max(range(4), key=lambda i: style_probs[i]))
         dda_lvl, _dda_lbl, delay_ms = opp.get_dda_info()
         label = (
@@ -305,16 +746,27 @@ class GameApp:
             if self.game_mode == GameMode.SHOWDOWN_PVE
             else AI_MODE_LABELS[self.ai_mode]
         )
+        p1_hero = get_hero_spec(self.player_hero_id).name
+        p1_wp = get_weapon_spec(self.player_weapon_id).name
+        p2_hero = (
+            self.showdown.current_stage.boss_name
+            if self.game_mode == GameMode.SHOWDOWN_PVE
+            else get_hero_spec(self.engine.fighters[1].hero_id).name
+        )
+        p2_wp = get_weapon_spec(self.engine.fighters[1].weapon_id).name
         summary = MatchSummary(
             ai_mode_name=label,
             ai_delay_ms=delay_ms,
-            dda_enabled=self.dda_enabled and self.ai_mode == AIMode.FAIR_200MS_PPO,
+            dda_enabled=self.dda_enabled and is_deep,
             dda_level=dda_lvl,
             detected_style=STYLE_NAMES_CN[top_idx],
             style_probs=style_probs,
             stats=self.engine.stats,
             is_match_final=is_match_final,
             timestamp=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            style_source=style_source,
+            p1_label=f"{p1_hero} · {p1_wp}",
+            p2_label=f"{p2_hero} · {p2_wp}",
         )
         self.coach.request_review(summary, auto_export_html=True)
 
@@ -335,7 +787,11 @@ class GameApp:
 
         deep_ai_active = isinstance(opp, Fair200msPPOAgent)
         ai_label = (
-            f"征神首领 · {self.showdown.current_stage.boss_name}"
+            (
+                f"无尽塔 {self.tower_floor}F · {self._current_tower_boss.boss_name}({self._current_tower_boss.archetype_tag})"
+                if (self.tower_mode and self._current_tower_boss is not None)
+                else f"征神首领 · {self.showdown.current_stage.boss_name}"
+            )
             if self.game_mode == GameMode.SHOWDOWN_PVE
             else (
                 f"道场陪练 · {self.dojo.current_step.title}"
@@ -369,7 +825,11 @@ class GameApp:
             grapple_aim_pos=self.input_handler.get_world_mouse_pos(),
             showdown_stage=self.showdown.current_stage.stage_index if self.game_mode == GameMode.SHOWDOWN_PVE else 0,
             showdown_total_stages=self.showdown.total_stages,
-            showdown_boss_name=self.showdown.current_stage.boss_name if self.game_mode == GameMode.SHOWDOWN_PVE else "",
+            showdown_boss_name=(
+                self._current_tower_boss.boss_name
+                if (self.tower_mode and self._current_tower_boss is not None)
+                else (self.showdown.current_stage.boss_name if self.game_mode == GameMode.SHOWDOWN_PVE else "")
+            ),
             boss_adapt_label=(
                 self.showdown.habit_profile.get_adaptation_summary()
                 if self.game_mode == GameMode.SHOWDOWN_PVE and self.showdown.habit_profile.rounds_observed > 0
@@ -390,6 +850,29 @@ class GameApp:
             dojo_progress=self.dojo.get_progress_label() if self.game_mode == GameMode.DOJO_TUTORIAL else "",
             active_keys=self.input_handler.get_active_key_labels(),
             ready_ticks=self._ready_ticks,
+            hero_name=get_hero_spec(self.player_hero_id).name,
+            weapon_name=get_weapon_spec(self.player_weapon_id).name,
+            player_level=self.showdown.player_level,
+            player_xp=self.showdown.player_xp,
+            next_level_xp=self.showdown.next_level_xp,
+            stage_req_level=self.showdown.current_stage.req_level if self.game_mode == GameMode.SHOWDOWN_PVE else 1,
+            level_suppression_gap=self._current_suppression_gap if self.game_mode == GameMode.SHOWDOWN_PVE else 0,
+            stage_clear_delay=self._stage_clear_delay,
+            dojo_ai_mode_idx=self.dojo_ai_mode_idx,
+            dojo_ai_mode_label=DOJO_AI_MODES[self.dojo_ai_mode_idx][1],
+            dojo_hero_id=self.player_hero_id,
+            dojo_weapon_id=self.player_weapon_id,
+            tower_mode=self.tower_mode,
+            tower_floor=self.tower_floor,
+            tower_cleared_awaiting_exit=self._tower_cleared_awaiting_exit,
+            boss_vision_range=self._current_tower_boss.vision_range if (self.tower_mode and self._current_tower_boss is not None) else 430.0,
+            boss_counter_tag=self.boss_trainer.latest_plan.counter_tag if self.boss_trainer.latest_plan.rounds_trained > 0 else "",
+            tower_affix_label=self._current_tower_boss.affix_label if (self.tower_mode and self._current_tower_boss is not None) else "",
+            inventory_count=self.inventory.total_items,
+            interact_prompt=self._arena.interact_prompt,
+            equipped_jade_ids=tuple(self.inventory.equipped_jades[:MAX_EQUIPPED_SOULJADES]),
+            tower_next_floor=self.showdown.tower_next_floor,
+            tower_last_status=self.showdown.tower_last_status,
         )
 
     # ------------------------------------------------------------------
@@ -400,6 +883,124 @@ class GameApp:
             self.sound.play("ui_click")
         if act_name == "quit":
             self._running = False
+        elif act_name == "open_showdown_hub":
+            self._prev_screen = self.screen_state
+            self.screens.selected_stage_idx = self.showdown.stage_idx
+            self.screen_state = ScreenState.SHOWDOWN_HUB
+        elif act_name == "open_showdown_prep":
+            idx = int(payload.get("stage_idx", -1))
+            target = self.showdown.stage_idx if idx < 0 else idx
+            if self.showdown.can_enter_stage(target):
+                self.showdown.stage_idx = target
+                self.screens.selected_stage_idx = target
+                self.screen_state = ScreenState.SHOWDOWN_PREP
+            else:
+                self.screen_state = ScreenState.SHOWDOWN_HUB
+        elif act_name == "select_hero":
+            hid = str(payload.get("hero_id", DEFAULT_HERO_ID))
+            self.player_hero_id = hid
+            self.showdown.selected_hero_id = hid
+            self.screens.setup_hero_id = hid
+            self.showdown.save_progress()
+        elif act_name == "select_weapon":
+            wid = str(payload.get("weapon_id", DEFAULT_WEAPON_ID))
+            self.player_weapon_id = wid
+            self.showdown.selected_weapon_id = wid
+            self.screens.setup_weapon_id = wid
+            self.showdown.save_progress()
+        elif act_name == "launch_showdown_stage":
+            idx = int(payload.get("stage_idx", -1))
+            if not self.start_showdown_stage(idx):
+                self.screen_state = ScreenState.SHOWDOWN_HUB
+        elif act_name == "start_tower_resume":
+            self.start_tower_mode(resume=True)
+        elif act_name == "start_tower_fresh":
+            self.start_tower_mode(resume=False)
+        elif act_name == "start_tower":
+            self.start_tower_mode(start_floor=max(1, int(payload.get("floor", 1))), resume=False)
+        elif act_name == "loot_take_all":
+            self._claim_tower_loot()
+        elif act_name == "loot_swap_weapon":
+            self._swap_loot_weapon_into_active()
+        elif act_name == "loot_open_bag":
+            self._return_to_loot_box = True
+            self.screen_state = ScreenState.BACKPACK
+        elif act_name == "loot_continue_next":
+            self._return_to_loot_box = False
+            self._claim_tower_loot()
+            self.tower_floor += 1
+            self._load_tower_floor()
+            self.screen_state = ScreenState.IN_GAME
+        elif act_name == "loot_save_exit":
+            self._return_to_loot_box = False
+            self._save_tower_state_on_exit()
+            self.screen_state = ScreenState.SHOWDOWN_HUB
+        elif act_name == "save_exit_tower":
+            self._save_tower_state_on_exit()
+            self.screen_state = ScreenState.SHOWDOWN_HUB
+        elif act_name == "jade_equip":
+            if self.inventory.equip_jade(str(payload.get("jade_id", ""))):
+                self.engine.fighters[0].souljades = tuple(self.inventory.equipped_jades[:MAX_EQUIPPED_SOULJADES])
+                self._arena = self.engine.get_snapshot()
+                self.showdown.tower_inventory_data = self.inventory.to_dict()
+                self.showdown.save_progress()
+        elif act_name == "jade_unequip":
+            if self.inventory.unequip_jade(str(payload.get("jade_id", ""))):
+                self.engine.fighters[0].souljades = tuple(self.inventory.equipped_jades[:MAX_EQUIPPED_SOULJADES])
+                self._arena = self.engine.get_snapshot()
+                self.showdown.tower_inventory_data = self.inventory.to_dict()
+                self.showdown.save_progress()
+        elif act_name == "bag_swap_slot":
+            self.swap_weapon_slot(int(payload.get("slot_idx", 0)))
+            if self.tower_mode:
+                self.showdown.tower_inventory_data = self.inventory.to_dict()
+                self.showdown.save_progress()
+        elif act_name == "bag_equip":
+            s_idx = int(payload.get("slot_idx", 0))
+            if self.inventory.equip_from_bag(int(payload["bag_idx"]), s_idx):
+                if s_idx == self.inventory.active_slot:
+                    it = self.inventory.active_weapon
+                    if it is not None:
+                        f0 = self.engine.fighters[0]
+                        f0.weapon_id = it.weapon_id
+                        f0.weapon_rarity = it.rarity
+                        f0.is_unarmed = False
+                        self.player_weapon_id = it.weapon_id
+                        self._arena = self.engine.get_snapshot()
+                if self.tower_mode:
+                    self.showdown.tower_inventory_data = self.inventory.to_dict()
+                    self.showdown.save_progress()
+        elif act_name == "bag_drop_slot":
+            s_idx = int(payload.get("slot_idx", 0))
+            if s_idx in (0, 1) and self.inventory.slots[s_idx] is not None:
+                it = self.inventory.slots[s_idx]
+                self.inventory.slots[s_idx] = None
+                f0 = self.engine.fighters[0]
+                self.engine.spawn_ground_drop(
+                    kind="weapon", floor=f0.floor, x=f0.x + 36.0, y=f0.y,
+                    weapon_id=it.weapon_id, rarity=it.rarity, owner_id=0,
+                    label=it.display_name,
+                )
+                if s_idx == self.inventory.active_slot:
+                    f0.is_unarmed = True
+                    f0.weapon_id = "unarmed"
+                self._arena = self.engine.get_snapshot()
+                if self.tower_mode:
+                    self.showdown.tower_inventory_data = self.inventory.to_dict()
+                    self.showdown.save_progress()
+        elif act_name == "bag_drop":
+            it = self.inventory.drop_from_bag(int(payload["bag_idx"]))
+            if it is not None:
+                f0 = self.engine.fighters[0]
+                self.engine.spawn_ground_drop(
+                    kind="weapon", floor=f0.floor, x=f0.x + 36.0, y=f0.y,
+                    weapon_id=it.weapon_id, rarity=it.rarity, owner_id=0,
+                    label=it.display_name,
+                )
+                self._arena = self.engine.get_snapshot()
+                if self.tower_mode:
+                    self.showdown.tower_inventory_data = self.inventory.to_dict()
+                    self.showdown.save_progress()
         elif act_name == "start_showdown":
             self.start_showdown_mode()
         elif act_name == "open_duel_setup":
@@ -412,6 +1013,8 @@ class GameApp:
                 debug=payload.get("debug"),
                 dda=payload.get("dda"),
                 spectator=payload.get("spectator"),
+                hero_id=payload.get("hero_id"),
+                weapon_id=payload.get("weapon_id"),
             )
         elif act_name == "start_dojo":
             self.start_dojo_mode()
@@ -426,7 +1029,11 @@ class GameApp:
         elif act_name == "back_menu":
             self.screen_state = ScreenState.MAIN_MENU
         elif act_name == "resume":
-            self.screen_state = ScreenState.IN_GAME
+            if self._return_to_loot_box and self.screen_state == ScreenState.BACKPACK:
+                self._return_to_loot_box = False
+                self.screen_state = ScreenState.LOOT_BOX
+            else:
+                self.screen_state = ScreenState.IN_GAME
         elif act_name == "restart":
             self.screen_state = ScreenState.IN_GAME
             self.restart_match()
@@ -446,17 +1053,20 @@ class GameApp:
             if nxt is not None:
                 self._load_showdown_stage()
                 self.screen_state = ScreenState.IN_GAME
-            else:
+            elif self.showdown.completed:
                 self.screen_state = ScreenState.MAIN_MENU
+            else:
+                # Hard-locked by level gate (>5 levels short): return to Showdown Hub to grind XP!
+                self.screen_state = ScreenState.SHOWDOWN_HUB
 
     def step_frame(self, events: Optional[List[pygame.event.Event]] = None) -> ArenaSnapshot:
         if events is None:
             events = pygame.event.get()
 
-        # Non-combat menu / pause / Souljade screens
+        # Non-combat menu / pause / backpack / Souljade screens
         if self.screen_state != ScreenState.IN_GAME:
-            if self.screen_state == ScreenState.PAUSE:
-                # Render paused arena underneath the translucent pause menu
+            if self.screen_state in (ScreenState.PAUSE, ScreenState.BACKPACK, ScreenState.LOOT_BOX):
+                # Render paused arena underneath the translucent pause / backpack / loot overlay
                 self.renderer.render(self._arena, [], self._build_telemetry(), screen=self.screen)
             self.screens.render(
                 self.screen,
@@ -472,6 +1082,17 @@ class GameApp:
                     if self.game_mode == GameMode.SHOWDOWN_PVE and self.showdown.habit_profile.rounds_observed > 0
                     else ""
                 ),
+                showdown_campaign=self.showdown,
+                selected_hero_id=self.player_hero_id,
+                selected_weapon_id=self.player_weapon_id,
+                xp_gained=self.showdown.last_xp_gained,
+                leveled_up=self.showdown.last_leveled_up,
+                inventory=self.inventory,
+                heal_charges=self.engine.fighters[0].heal_charges,
+                grapple_charges=self.engine.fighters[0].grapple_charges,
+                tower_floor=self.tower_floor,
+                tower_mode=self.tower_mode,
+                loot_data=self._tower_loot_data,
             )
             ma = self.screens.handle_events(
                 self.screen_state,
@@ -485,13 +1106,39 @@ class GameApp:
             return self._arena
 
         # Active IN_GAME mode
-        # Dojo Tab skip shortcut
+        # Dojo interactive bar clicks + Tab skip shortcut
         if self.game_mode == GameMode.DOJO_TUTORIAL:
+            filtered_events = []
             for ev in events:
-                if ev.type == pygame.KEYDOWN and ev.key == pygame.K_TAB:
+                if ev.type == pygame.KEYDOWN and ev.key == pygame.K_n:
                     self.dojo.skip_step()
                     if not self.dojo.completed:
                         self._load_dojo_step()
+                    continue
+                if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+                    pos = tuple(ev.pos) if hasattr(ev, "pos") else self.input_handler.get_mouse_pos()
+                    clicked_dojo = False
+                    for rect, act, payload in self.renderer.dojo_buttons:
+                        if rect.collidepoint(pos):
+                            self.sound.play("ui_click")
+                            if act == "dojo_cycle_ai":
+                                self.cycle_dojo_ai_mode()
+                            elif act == "dojo_hero":
+                                self.player_hero_id = str(payload["hero_id"])
+                                self.screens.setup_hero_id = self.player_hero_id
+                                self._load_dojo_step()
+                            elif act == "dojo_weapon":
+                                self.player_weapon_id = str(payload["weapon_id"])
+                                self.screens.setup_weapon_id = self.player_weapon_id
+                                self._load_dojo_step()
+                            elif act == "dojo_refill":
+                                self.refill_dojo_resources()
+                            clicked_dojo = True
+                            break
+                    if clicked_dojo:
+                        continue
+                filtered_events.append(ev)
+            events = filtered_events
 
         step_inc = 0.35 if self.slow_motion else 1.0
         will_step_sim = (self._sim_accumulator + step_inc) >= 1.0
@@ -511,6 +1158,13 @@ class GameApp:
         if flags.toggle_pause:
             self.screen_state = ScreenState.PAUSE
             return self._arena
+        if flags.toggle_backpack:
+            self.screen_state = ScreenState.BACKPACK
+            return self._arena
+        if flags.slot_key is not None and self.game_mode != GameMode.DUEL_1V1:
+            self.swap_weapon_slot(flags.slot_key)
+        if flags.drop_weapon and self.game_mode != GameMode.DOJO_TUTORIAL:
+            self.drop_active_player_weapon()
         if flags.back_to_menu:
             self.screen_state = ScreenState.MAIN_MENU
             return self._arena
@@ -529,6 +1183,12 @@ class GameApp:
             fair_agent = self._opponents[AIMode.FAIR_200MS_PPO]
             if isinstance(fair_agent, Fair200msPPOAgent):
                 fair_agent.set_dda_enabled(self.dda_enabled)
+        if flags.toggle_dojo_ai and self.game_mode == GameMode.DOJO_TUTORIAL:
+            self.sound.play("ui_click")
+            self.cycle_dojo_ai_mode()
+        if flags.dojo_refill and self.game_mode == GameMode.DOJO_TUTORIAL:
+            self.sound.play("heal_complete")
+            self.refill_dojo_resources()
         if flags.restart:
             self.restart_match()
             self.renderer.render(self._arena, [], self._build_telemetry(), screen=self.screen)
@@ -547,12 +1207,109 @@ class GameApp:
             self._sim_accumulator -= 1.0
 
             if self._arena.match_over:
-                # Showdown progression: record cleared stage habits & open Souljade 3-pick screen!
+                # v4.1 Infinite Tower: Boss death spawns glowing 魂冢 (`loot_box`) -> [E] opens LOOT_BOX!
+                # Saves checkpoint (`next_floor = tower_floor + 1, status = "cleared"`) immediately & trains Boss silently!
+                if self.tower_mode and self._arena.match_winner == 0:
+                    if not self._tower_cleared_awaiting_exit:
+                        self._tower_cleared_awaiting_exit = True
+                        self.engine.loot_phase = True
+                        cur_fl = self.engine.fighters[0].floor
+                        self.engine._max_unlocked_floor = min(NUM_FLOORS - 1, cur_fl + 1)
+                        b = self.engine.fighters[1]
+                        dw, dr, dp, ds = roll_boss_loot(self.tower_floor)
+                        gained, leveled = self.showdown.award_battle_xp(
+                            self.engine.stats, won=True, stage_idx=min(5, self.tower_floor - 1)
+                        )
+                        jade_drop = self.showdown.roll_tower_jade_drop()
+                        lb_snap = self.engine.spawn_ground_drop(
+                            kind="loot_box", floor=b.floor, x=b.x, y=b.y,
+                            weapon_id=dw, rarity=dr, label="首领魂冢 · 舔包",
+                        )
+                        self._tower_loot_drop_id = lb_snap.drop_id
+                        self._tower_loot_data = {
+                            "boss_name": self._current_tower_boss.boss_name if self._current_tower_boss else "首领",
+                            "weapon_id": dw,
+                            "rarity": dr,
+                            "jade_spec": jade_drop,
+                            "pills": dp,
+                            "spools": ds,
+                            "medkit_hp": 220,
+                            "xp_gained": gained,
+                            "leveled_up": leveled,
+                            "taken": False,
+                        }
+                        # Save cleared checkpoint right away (safe even if player closes window!)
+                        f0 = self.engine.fighters[0]
+                        self.showdown.save_tower_checkpoint(
+                            next_floor=self.tower_floor + 1,
+                            status="cleared",
+                            hp=max(1.0, f0.hp),
+                            heals=f0.heal_charges,
+                            grapples=f0.grapple_charges,
+                            inventory_dict=self.inventory.to_dict(),
+                        )
+                        # Silent background boss counter-training (NO popup modal!)
+                        opp = self.current_opponent
+                        self.boss_trainer.submit_round_async(
+                            self.showdown.habit_profile,
+                            self.engine.stats,
+                            gru_style_probs=opp.get_style_probs() if isinstance(opp, Fair200msPPOAgent) else None,
+                            player_hero=self.player_hero_id,
+                            player_weapon=self.player_weapon_id,
+                            sync=self.headless,
+                        )
+                        self._arena = self.engine.get_snapshot()
+
+                    # Pressing [E] near the Boss tomb opens ScreenState.LOOT_BOX (`舔包`)!
+                    if cmd0_human.interact and self._tower_loot_data is not None and not self._tower_loot_data.get("taken", False):
+                        f0 = self.engine.fighters[0]
+                        for d in self.engine._ground_drops:
+                            if d.drop_id == self._tower_loot_drop_id and d.floor == f0.floor:
+                                if (d.x - f0.x) ** 2 + (d.y - f0.y) ** 2 <= (INTERACT_RADIUS_PX + 12.0) ** 2:
+                                    self.screen_state = ScreenState.LOOT_BOX
+                                    self.input_handler.reset()
+                                    return self._arena
+
+                    self._arena, tick_events = self.engine.step(cmd0_human, ActionCommand())
+                    if tick_events:
+                        self.sound.play_events(tick_events)
+                        if any(e.event_type == EventType.FLOOR_CHANGE and e.actor_id == 0 for e in tick_events):
+                            self._claim_tower_loot()
+                            f0 = self.engine.fighters[0]
+                            self._tower_hp = max(1.0, f0.hp)
+                            self._tower_heals = f0.heal_charges
+                            self._tower_grapples = f0.grapple_charges
+                            self.tower_floor += 1
+                            self._load_tower_floor()
+                            return self._arena
+                    telemetry = self._build_telemetry()
+                    self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen)
+                    if not self.headless:
+                        pygame.display.flip()
+                    return self._arena
+
+                # Classic Showdown progression: dramatic settle delay (~1.6s) before Souljade 3-pick screen!
                 if (
                     self.game_mode == GameMode.SHOWDOWN_PVE
                     and self._arena.match_winner == 0
                     and self.showdown.stage_idx + 1 < self.showdown.total_stages
                 ):
+                    if self._stage_clear_delay <= 0:
+                        self._stage_clear_delay = STAGE_CLEAR_DELAY_TICKS
+                        # Render first victory settle frame immediately
+                        telemetry = self._build_telemetry()
+                        self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen)
+                        if not self.headless:
+                            pygame.display.flip()
+                        return self._arena
+                    self._stage_clear_delay -= 1
+                    if self._stage_clear_delay > 0:
+                        telemetry = self._build_telemetry()
+                        self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen)
+                        if not self.headless:
+                            pygame.display.flip()
+                        return self._arena
+
                     st = self.showdown.current_stage
                     nxt_stage = self.showdown.stage_idx + 1
                     opp = self.current_opponent
@@ -565,9 +1322,45 @@ class GameApp:
                         f"第 {SHOWDOWN_STAGES[nxt_stage].stage_index}/{self.showdown.total_stages} 关 · "
                         f"{SHOWDOWN_STAGES[nxt_stage].boss_name}"
                     )
-                    self.showdown.roll_souljade_choices(3)
+                    choices = self.showdown.roll_souljade_choices(3)
+                    if not choices:
+                        # All 9 unique Souljades already owned -> avoid empty picker screen & grant bonus XP!
+                        self.showdown.grant_bonus_xp(120)
+                        nxt = self.showdown.stage_idx + 1
+                        if self.showdown.can_enter_stage(nxt):
+                            self.showdown.stage_idx = nxt
+                            self.showdown.save_progress()
+                            self._load_showdown_stage()
+                            self.screen_state = ScreenState.IN_GAME
+                        else:
+                            self.screen_state = ScreenState.SHOWDOWN_HUB
+                        return self._arena
+                    self.screens.begin_souljade_pick(SOULJADE_LOCK_TICKS)
+                    self.input_handler.reset()
                     self.screen_state = ScreenState.SOULJADE_PICK
                     return self._arena
+
+                if self.game_mode == GameMode.SHOWDOWN_PVE and self._arena.match_winner != 0 and not self._defeat_xp_awarded:
+                    self._defeat_xp_awarded = True
+                    self.showdown.award_battle_xp(self.engine.stats, won=False, stage_idx=min(5, self.tower_floor - 1) if self.tower_mode else self.showdown.stage_idx)
+                    if self.tower_mode:
+                        # Died on Floor X -> default next resume retries Floor X with fair full HP!
+                        self._tower_hp = self.showdown.player_level_max_hp
+                        self.showdown.save_tower_checkpoint(
+                            next_floor=self.tower_floor,
+                            status="dead",
+                            hp=self.showdown.player_level_max_hp,
+                            heals=max(2, self.engine.fighters[0].heal_charges),
+                            grapples=max(3, self.engine.fighters[0].grapple_charges),
+                            inventory_dict=self.inventory.to_dict(),
+                        )
+                elif self.game_mode == GameMode.SHOWDOWN_PVE and self._arena.match_winner == 0 and not self._defeat_xp_awarded:
+                    # Final Stage 6 victory XP & save
+                    self._defeat_xp_awarded = True
+                    self.showdown.record_stage_clear(
+                        self.engine.stats,
+                        gru_style_probs=self.current_opponent.get_style_probs() if isinstance(self.current_opponent, Fair200msPPOAgent) else None,
+                    )
 
                 if not self._review_requested_for_match:
                     self._review_requested_for_match = True
@@ -609,13 +1402,13 @@ class GameApp:
                     if isinstance(opp, Fair200msPPOAgent):
                         opp.record_events(tick_events, opp_id=0, ai_id=1)
 
-                # Dojo tutorial: keep player immortal & auto-advance steps!
+                # Dojo tutorial: keep player immortal; only auto-advance steps when AI drill active!
                 if self.game_mode == GameMode.DOJO_TUTORIAL:
                     if self.engine.fighters[0].hp < 400.0:
                         self.engine.fighters[0].hp = 900.0
                     if self.engine.fighters[1].hp < 250.0:
                         self.engine.fighters[1].hp = 850.0
-                    if tick_events and self.dojo.observe_events(tick_events):
+                    if self.dojo_ai_mode_idx != 0 and tick_events and self.dojo.observe_events(tick_events):
                         self.sound.play("heal_complete")
                         if not self.dojo.completed:
                             self._load_dojo_step()
@@ -636,8 +1429,8 @@ class GameApp:
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="太刀论剑 · BLADE-MIND v2.5")
-    parser.add_argument("--mode", choices=("menu", "duel", "showdown", "dojo"), default="menu")
+    parser = argparse.ArgumentParser(description="永劫无间2D · BLADE-MIND v4.0")
+    parser.add_argument("--mode", choices=("menu", "duel", "showdown", "tower", "dojo"), default="menu")
     parser.add_argument("--ai", choices=("fsm", "cheat", "ppo"), default="ppo")
     parser.add_argument("--floor", type=int, choices=tuple(range(NUM_FLOORS)), default=0)
     parser.add_argument("--spectator", action="store_true")
@@ -655,6 +1448,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         "menu": GameMode.DUEL_1V1,
         "duel": GameMode.DUEL_1V1,
         "showdown": GameMode.SHOWDOWN_PVE,
+        "tower": GameMode.SHOWDOWN_PVE,
         "dojo": GameMode.DOJO_TUTORIAL,
     }[args.mode]
     app = GameApp(
@@ -667,7 +1461,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         game_mode=gm,
         start_floor=args.floor,
     )
-    if args.mode == "showdown":
+    if args.mode == "tower":
+        app.start_tower_mode(resume=True)
+    elif args.mode == "showdown":
         app.start_showdown_mode()
     elif args.mode == "dojo":
         app.start_dojo_mode()

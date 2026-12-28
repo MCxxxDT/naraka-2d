@@ -144,19 +144,30 @@ def test_v2_two_step_q_grapple_menus_and_screenshots() -> None:
     app.step_frame(events=[])
     pygame.image.save(app.screen, str(SHOT_DIR / "v2_pause_menu.png"))
 
-    # 5. Showdown mode -> beat Stage 1 -> Souljade 3-pick screen + screenshot -> pick jade -> 1F Stage 2!
+    # 5. Showdown mode -> beat Stage 1 -> Victory settle delay -> Souljade 3-pick (anti-misclick lock!) -> pick jade -> 1F Stage 2!
     app.start_showdown_mode()
     assert app.game_mode == GameMode.SHOWDOWN_PVE
     assert app.showdown.current_stage.stage_index == 1
     app.engine.fighters[1].hp = 0.0
     app.engine._check_round_end([])
     app._arena = app.engine.get_snapshot()
+    # Immediately after kill, stays IN_GAME for the anti-misclick victory settle beat!
     app.step_frame(events=[])
+    assert app.screen_state == ScreenState.IN_GAME
+    assert app._stage_clear_delay > 0
+    for _ in range(app._stage_clear_delay + 2):
+        app.step_frame(events=[])
     assert app.screen_state == ScreenState.SOULJADE_PICK
     app.step_frame(events=[])
     pygame.image.save(app.screen, str(SHOT_DIR / "v2_souljade_pick.png"))
 
-    # Press '1' to equip first Souljade and ascend to Stage 2 (1F Hall)!
+    # Early press '1' during anti-misclick lock is safely ignored!
+    app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1)])
+    assert app.screen_state == ScreenState.SOULJADE_PICK
+    for _ in range(44):
+        app.step_frame(events=[])
+
+    # Press '1' after grace lock expires to equip first Souljade and ascend to Stage 2 (1F Hall)!
     app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1)])
     assert app.screen_state == ScreenState.IN_GAME
     assert app.showdown.current_stage.stage_index == 2

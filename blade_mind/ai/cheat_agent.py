@@ -47,7 +47,8 @@ class Cheat0msAgent(BaseAgent):
     """Unfair 0ms reaction-delay opponent that reads exact frame-0 attack releases.
 
     Contract for course defense contrast:
-      - `delay_ticks = 0` (0 ms input reading).
+      - `delay_ticks = 0` (0 ms input reading; intentionally bypasses bamboo stealth
+        as part of the course defense contrast vs fair 200ms AI).
       - NEVER parries during opponent `CHARGING` -> immune to 「蓄转闪」 feint-dodge bait!
       - The EXACT tick (t=0) opponent enters `WHITE_3`, `BLUE_RELEASE_1` or `BLUE_RELEASE_2`
         within 220 px and `PARRY` is legal, immediately fires `CombatAction.PARRY`

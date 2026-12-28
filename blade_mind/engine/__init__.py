@@ -14,6 +14,15 @@ from blade_mind.engine.showdown import (
     ShowdownStage,
 )
 
+from blade_mind.engine.tower import (
+    MAX_BAG_WEAPONS,
+    PlayerInventory,
+    TowerBossSpec,
+    WeaponItem,
+    build_tower_floor_boss,
+    roll_boss_loot,
+)
+
 __all__ = [
     "CombatEngine",
     "DOJO_STEPS",
@@ -21,9 +30,15 @@ __all__ = [
     "DojoTutorial",
     "Fighter",
     "HeadlessBladeEnv",
+    "MAX_BAG_WEAPONS",
+    "PlayerInventory",
     "SHOWDOWN_STAGES",
     "SOULJADE_BY_ID",
     "SOULJADE_CATALOG",
     "ShowdownCampaign",
     "ShowdownStage",
+    "TowerBossSpec",
+    "WeaponItem",
+    "build_tower_floor_boss",
+    "roll_boss_loot",
 ]

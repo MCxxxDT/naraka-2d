@@ -29,7 +29,15 @@ from blade_mind.core.config import (
     WHITE_3,
     AttackSpec,
 )
+from blade_mind.core.heroes import DEFAULT_HERO_ID, get_hero_spec
 from blade_mind.core.types import FighterSnapshot, FighterState, GrappleSnapshot
+from blade_mind.core.weapons import (
+    DEFAULT_RARITY_ID,
+    DEFAULT_WEAPON_ID,
+    UNARMED_SPEC,
+    get_rarity_spec,
+    get_weapon_spec,
+)
 
 
 class Fighter:
@@ -84,6 +92,27 @@ class Fighter:
         self.post_grapple_buff_active: bool = False
         self.shrine_ticks: int = 0
         self.souljades: List[str] = []
+        # v3.0 hero / weapon / combat statuses & level multipliers
+        self.hero_id: str = DEFAULT_HERO_ID
+        self.weapon_id: str = DEFAULT_WEAPON_ID
+        self.chill_ticks: int = 0
+        self.burn_ticks: int = 0
+        self.silence_ticks: int = 0
+        self.chuangbu_cd: int = 0
+        self.chuangbu_was_charging: bool = False
+        self.multi_hits_done: int = 0
+        self.base_dmg_mult: float = 1.0
+        # v3.2 hero signature mechanics
+        self.ice_block_ticks: int = 0
+        self.ice_dash_charges: int = 0
+        self.frozen_ticks: int = 0
+        self.tether_ticks: int = 0
+        self.tether_broken_ticks: int = 0
+        # v4.0 disarm drop, unarmed combat & 6-tier weapon rarity
+        self.is_unarmed: bool = False
+        self.weapon_rarity: str = DEFAULT_RARITY_ID
+        self.active_slot: int = 0
+        self.attack_variant: str = "h"
 
         self.parry_active: bool = False
         self.parry_recovery: bool = False
@@ -129,8 +158,34 @@ class Fighter:
         max_hp: float = MAX_HP,
         max_aegis: float = 0.0,
         souljades: Sequence[str] = (),
+        hero_id: str = DEFAULT_HERO_ID,
+        weapon_id: str = DEFAULT_WEAPON_ID,
+        base_dmg_mult: float = 1.0,
+        weapon_rarity: str = DEFAULT_RARITY_ID,
+        start_hp: Optional[float] = None,
+        start_heal_charges: Optional[int] = None,
+        start_grapple_charges: Optional[int] = None,
+        active_slot: int = 0,
     ) -> None:
         self.souljades = list(souljades)
+        self.hero_id = hero_id or DEFAULT_HERO_ID
+        self.weapon_id = weapon_id or DEFAULT_WEAPON_ID
+        self.is_unarmed = self.weapon_id == "unarmed"
+        self.weapon_rarity = weapon_rarity or DEFAULT_RARITY_ID
+        self.active_slot = int(active_slot)
+        self.attack_variant = "h"
+        self.base_dmg_mult = float(base_dmg_mult)
+        self.chill_ticks = 0
+        self.burn_ticks = 0
+        self.silence_ticks = 0
+        self.chuangbu_cd = 0
+        self.chuangbu_was_charging = False
+        self.multi_hits_done = 0
+        self.ice_block_ticks = 0
+        self.ice_dash_charges = 0
+        self.frozen_ticks = 0
+        self.tether_ticks = 0
+        self.tether_broken_ticks = 0
         self.x = x
         self.y = y
         self.vx = 0.0
@@ -141,7 +196,7 @@ class Fighter:
         self.floor_cd = 0
 
         self.max_hp = float(max_hp)
-        self.hp = float(max_hp)
+        self.hp = float(max_hp) if start_hp is None else max(1.0, min(float(max_hp), float(start_hp)))
         self.stamina = MAX_STAMINA
         self.max_stamina = MAX_STAMINA
         self.rage = 0.0
@@ -155,7 +210,11 @@ class Fighter:
         self.combo_step = 0
 
         self.grapple_cd = 0
-        self.grapple_charges = self.grapple_max_charges
+        self.grapple_charges = (
+            self.grapple_max_charges
+            if start_grapple_charges is None
+            else max(0, min(self.grapple_max_charges + 2, int(start_grapple_charges)))
+        )
         self.grapple_recharge_ticks = 0
         self.break_cd = 0
         self.awakened_ticks = 0
@@ -165,9 +224,13 @@ class Fighter:
         self.iframe_ticks = 0
         self.stamina_regen_pause_ticks = 0
 
-        self.heal_charges = min(
-            HEAL_MAX_CHARGES + (1 if self.has_jade("qingnang") else 0),
-            HEAL_START_CHARGES + (2 if self.has_jade("qingnang") else 0),
+        self.heal_charges = (
+            min(
+                HEAL_MAX_CHARGES + (1 if self.has_jade("qingnang") else 0),
+                HEAL_START_CHARGES + (2 if self.has_jade("qingnang") else 0),
+            )
+            if start_heal_charges is None
+            else max(0, min(6, int(start_heal_charges)))
         )
         self.heal_ticks = 0
         self.heal_duration = (
@@ -210,11 +273,18 @@ class Fighter:
 
     @property
     def speed_mult(self) -> float:
-        return AWAKEN_SPEED_MULT if self.awakened_ticks > 0 else 1.0
+        hs = get_hero_spec(self.hero_id)
+        m = hs.v_speed_mult if self.awakened_ticks > 0 else 1.0
+        if self.chill_ticks > 0:
+            m *= 0.58
+        return m
 
     @property
     def dmg_mult(self) -> float:
-        m = AWAKEN_DMG_MULT if self.awakened_ticks > 0 else 1.0
+        hs = get_hero_spec(self.hero_id)
+        m = self.base_dmg_mult * (hs.v_dmg_mult if self.awakened_ticks > 0 else 1.0)
+        if not self.is_unarmed:
+            m *= get_rarity_spec(self.weapon_rarity).dmg_mult
         if self.shrine_ticks > 0:
             m *= BLADE_SHRINE_DMG_MULT
         if self.post_grapple_blue_ticks > 0 or self.post_grapple_buff_active:
@@ -223,14 +293,20 @@ class Fighter:
 
     @property
     def stamina_regen_mult(self) -> float:
-        m = AWAKEN_STAMINA_REGEN_MULT if self.awakened_ticks > 0 else 1.0
+        hs = get_hero_spec(self.hero_id)
+        m = hs.v_stamina_regen_mult if self.awakened_ticks > 0 else 1.0
         if self.shrine_ticks > 0:
             m *= BLADE_SHRINE_STAMINA_MULT
+        if self.chill_ticks > 0:
+            m *= 0.68
+        if self.silence_ticks > 0:
+            m *= 0.55
         return m
 
     @property
     def dodge_cost(self) -> float:
-        c = DODGE_STAMINA_COST * (AWAKEN_DODGE_COST_MULT if self.awakened_ticks > 0 else 1.0)
+        hs = get_hero_spec(self.hero_id)
+        c = DODGE_STAMINA_COST * (hs.v_dodge_cost_mult if self.awakened_ticks > 0 else 1.0)
         if self.has_jade("youming"):
             c *= 0.60
         return c
@@ -260,64 +336,79 @@ class Fighter:
         return self.hp - prev
 
     def current_attack_spec(self) -> Optional[AttackSpec]:
+        ws = UNARMED_SPEC if self.is_unarmed else get_weapon_spec(self.weapon_id)
+        rar_aegis = 1.0 if self.is_unarmed else get_rarity_spec(self.weapon_rarity).aegis_mult
         st = self.state
         if st == FighterState.WHITE_1:
-            return WHITE_1
-        if st == FighterState.WHITE_2:
-            return WHITE_2
-        if st == FighterState.WHITE_3:
-            if self.has_jade("lianhuan"):
+            sp = ws.white_1
+        elif st == FighterState.WHITE_2:
+            sp = ws.white_2
+        elif st == FighterState.WHITE_3:
+            sp = ws.white_3
+            if self.has_jade("lianhuan") and not self.is_unarmed:
                 return AttackSpec(
-                    startup=WHITE_3.startup,
-                    active=WHITE_3.active,
-                    recovery=WHITE_3.recovery,
-                    range_px=WHITE_3.range_px,
-                    arc_deg=WHITE_3.arc_deg,
-                    lunge_speed=WHITE_3.lunge_speed,
-                    damage=WHITE_3.damage * 1.30,
-                    hitstun=WHITE_3.hitstun,
-                    knockback_px=WHITE_3.knockback_px,
-                    is_blue=True,
-                    stamina_cost=WHITE_3.stamina_cost,
-                    aegis_damage=WHITE_3.aegis_damage * 1.30,
+                    startup=sp.startup, active=sp.active, recovery=sp.recovery,
+                    range_px=sp.range_px, arc_deg=sp.arc_deg, lunge_speed=sp.lunge_speed,
+                    damage=sp.damage * 1.30, hitstun=sp.hitstun, knockback_px=sp.knockback_px,
+                    is_blue=sp.is_blue, stamina_cost=sp.stamina_cost, aegis_damage=sp.aegis_damage * 1.30 * rar_aegis,
                 )
-            return WHITE_3
-        if st == FighterState.BLUE_RELEASE_1:
-            return BLUE_1
-        if st == FighterState.BLUE_RELEASE_2:
-            if self.has_jade("shihun"):
+        elif st == FighterState.BLUE_RELEASE_1:
+            sp = ws.blue_1
+        elif st == FighterState.BLUE_RELEASE_2:
+            sp = ws.blue_2
+            if self.has_jade("shihun") and not self.is_unarmed:
                 return AttackSpec(
-                    startup=BLUE_2.startup,
-                    active=BLUE_2.active,
-                    recovery=BLUE_2.recovery,
-                    range_px=BLUE_2.range_px + 95.0,
-                    arc_deg=BLUE_2.arc_deg,
-                    lunge_speed=BLUE_2.lunge_speed,
-                    damage=BLUE_2.damage * 1.30,
-                    hitstun=BLUE_2.hitstun,
-                    knockback_px=BLUE_2.knockback_px + 25.0,
-                    is_blue=True,
-                    stamina_cost=BLUE_2.stamina_cost,
-                    aegis_damage=BLUE_2.aegis_damage * 1.30,
+                    startup=sp.startup, active=sp.active, recovery=sp.recovery,
+                    range_px=sp.range_px + 95.0, arc_deg=sp.arc_deg, lunge_speed=sp.lunge_speed,
+                    damage=sp.damage * 1.30, hitstun=sp.hitstun, knockback_px=sp.knockback_px + 25.0,
+                    is_blue=sp.is_blue, stamina_cost=sp.stamina_cost, aegis_damage=sp.aegis_damage * 1.30 * rar_aegis,
                 )
-            return BLUE_2
-        if st == FighterState.EXECUTION:
-            if self.has_jade("jinshi"):
+        elif st == FighterState.EXECUTION:
+            sp = ws.execution
+            if self.has_jade("jinshi") and not self.is_unarmed:
                 return AttackSpec(
-                    startup=EXECUTION_SPEC.startup,
-                    active=EXECUTION_SPEC.active,
-                    recovery=EXECUTION_SPEC.recovery,
-                    range_px=EXECUTION_SPEC.range_px,
-                    arc_deg=EXECUTION_SPEC.arc_deg,
-                    lunge_speed=EXECUTION_SPEC.lunge_speed,
-                    damage=EXECUTION_SPEC.damage * 1.35,
-                    hitstun=EXECUTION_SPEC.hitstun,
-                    knockback_px=EXECUTION_SPEC.knockback_px,
-                    is_blue=False,
-                    aegis_damage=EXECUTION_SPEC.aegis_damage,
+                    startup=sp.startup, active=sp.active, recovery=sp.recovery,
+                    range_px=sp.range_px, arc_deg=sp.arc_deg, lunge_speed=sp.lunge_speed,
+                    damage=sp.damage * 1.35, hitstun=sp.hitstun, knockback_px=sp.knockback_px,
+                    is_blue=False, aegis_damage=sp.aegis_damage * rar_aegis,
                 )
-            return EXECUTION_SPEC
-        return None
+        else:
+            return None
+        # v4.2 Authentic Naraka RMB Vertical Heavy (`纵击`): narrower, longer, stronger Aegis break!
+        if (
+            self.attack_variant == "v"
+            and not self.is_unarmed
+            and st in (
+                FighterState.WHITE_1,
+                FighterState.WHITE_2,
+                FighterState.WHITE_3,
+                FighterState.BLUE_RELEASE_1,
+                FighterState.BLUE_RELEASE_2,
+            )
+        ):
+            return AttackSpec(
+                startup=sp.startup, active=sp.active, recovery=sp.recovery,
+                range_px=sp.range_px * 1.20,
+                arc_deg=max(32.0, sp.arc_deg * 0.68),
+                lunge_speed=sp.lunge_speed * 1.16,
+                damage=sp.damage * 1.18,
+                hitstun=sp.hitstun + 2,
+                knockback_px=sp.knockback_px * 1.18,
+                is_blue=sp.is_blue,
+                stamina_cost=sp.stamina_cost,
+                aegis_damage=sp.aegis_damage * 1.28 * rar_aegis,
+                cancel_start=sp.cancel_start,
+                cancel_end=sp.cancel_end,
+            )
+        if abs(rar_aegis - 1.0) > 1e-4:
+            return AttackSpec(
+                startup=sp.startup, active=sp.active, recovery=sp.recovery,
+                range_px=sp.range_px, arc_deg=sp.arc_deg, lunge_speed=sp.lunge_speed,
+                damage=sp.damage, hitstun=sp.hitstun, knockback_px=sp.knockback_px,
+                is_blue=sp.is_blue, stamina_cost=sp.stamina_cost, aegis_damage=sp.aegis_damage * rar_aegis,
+                cancel_start=sp.cancel_start, cancel_end=sp.cancel_end,
+            )
+        return sp
 
     def is_attacking_white(self) -> bool:
         return self.state in (FighterState.WHITE_1, FighterState.WHITE_2)
@@ -392,4 +483,20 @@ class Fighter:
             post_grapple_blue_ticks=self.post_grapple_blue_ticks,
             souljades=tuple(self.souljades),
             shrine_ticks=self.shrine_ticks,
+            hero_id=self.hero_id,
+            weapon_id=self.weapon_id,
+            chill_ticks=self.chill_ticks,
+            burn_ticks=self.burn_ticks,
+            silence_ticks=self.silence_ticks,
+            chuangbu_cd=self.chuangbu_cd,
+            chuangbu_was_charging=self.chuangbu_was_charging,
+            ice_block_ticks=self.ice_block_ticks,
+            ice_dash_charges=self.ice_dash_charges,
+            frozen_ticks=self.frozen_ticks,
+            tether_ticks=self.tether_ticks,
+            tether_broken_ticks=self.tether_broken_ticks,
+            is_unarmed=self.is_unarmed,
+            weapon_rarity=self.weapon_rarity,
+            active_slot=self.active_slot,
+            attack_variant=self.attack_variant,
         )

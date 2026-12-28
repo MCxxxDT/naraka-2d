@@ -19,6 +19,7 @@ from blade_mind.core.config import (
     ACTION_REPEAT,
     ARENA_CENTER,
     ARENA_RADIUS,
+    BOSS_VISION_RANGE_PX,
     CHARGE_TIER1_TICKS,
     CHARGE_TIER2_TICKS,
     EXECUTION_TRIGGER_RANGE,
@@ -32,6 +33,7 @@ from blade_mind.core.features import (
     line_intersects_any_pillar,
     segment_circle_intersects,
 )
+from blade_mind.core.world_map import floor_los_blocked
 from blade_mind.core.types import (
     ActionCommand,
     ArenaSnapshot,
@@ -55,6 +57,7 @@ STYLE_PRESET_LABELS: Dict[str, str] = {
     "parry_turtle": "龟缩振刀流",
     "feint_master": "蓄转闪骗振流",
     "novice": "新手代理",
+    "dojo_dummy": "试招·木桩(关AI)",
     "dojo_blue": "试招·慢速蓝斩",
     "dojo_parry": "试招·振刀陪练",
 }
@@ -73,6 +76,7 @@ _DEFAULT_TACTIC_LABELS: Dict[str, str] = {
     "parry_turtle": "龟缩防守 · 守株待振",
     "feint_master": "蓄转闪骗振 · 飞索拉扯",
     "novice": "新手试探 · 慢速出招",
+    "dojo_dummy": "训练木桩 · 自由试招",
     "dojo_blue": "教学 · 慢速蓝斩示范",
     "dojo_parry": "教学 · 振刀陪练",
 }
@@ -84,7 +88,7 @@ BLUE_ATTACK_STATES: Tuple[FighterState, ...] = (
     FighterState.BLUE_RELEASE_2,
 )
 _VULNERABLE_STATES: Tuple[FighterState, ...] = (FighterState.DISARMED, FighterState.AEGIS_BROKEN)
-_DOJO_STYLES: Tuple[str, ...] = ("dojo_blue", "dojo_parry")
+_DOJO_STYLES: Tuple[str, ...] = ("dojo_dummy", "dojo_blue", "dojo_parry")
 HEAL_LOW_HP_RATIO: float = 0.35
 HEAL_SAFE_DIST: float = 250.0
 
@@ -186,6 +190,7 @@ class RuleFSMAgent(BaseAgent):
         seed: Optional[int] = None,
         delay_ticks: int = FAIR_DELAY_TICKS,
         habit_profile: Optional[PlayerHabitProfile] = None,
+        vision_range: float = BOSS_VISION_RANGE_PX,
     ) -> None:
         if isinstance(style, PlayerStyle):
             style_key = _STYLE_ENUM_TO_NAME[style]
@@ -201,6 +206,8 @@ class RuleFSMAgent(BaseAgent):
         self._rng = np.random.default_rng(seed)
         self._is_dojo: bool = style_key in _DOJO_STYLES
         self._habit_profile: Optional[PlayerHabitProfile] = habit_profile
+        self.vision_range: float = float(vision_range)
+        self._saw_opp_enter_portal: bool = False
 
         if style_key == "novice":
             self._decision_repeat = 6
@@ -217,6 +224,16 @@ class RuleFSMAgent(BaseAgent):
         self._charge_feint_at: int = 18
         self._dojo_wait: int = 0
         self._tactic_override: Optional[str] = None
+        # Stealth loss-of-sight & cross-floor pursuit hesitation
+        self._last_known_pos: Optional[Tuple[float, float]] = None
+        self._last_known_floor: Optional[int] = None
+        self._last_opp_stealth: bool = False
+        self._prev_opp_floor: Optional[int] = None
+        self._cross_floor_wait_ticks: int = 0
+        self._stealth_patrol_angle: float = float(self._rng.uniform(0.0, math.tau))
+        self._stealth_patrol_timer: int = 0
+        self._parry_seen_ticks: int = 0
+        self._parry_react_checked: bool = False
         self._action_probs: Tuple[Tuple[str, float], ...] = (
             ("游走试探", 0.55),
             ("白刀压制", 0.25),
@@ -249,6 +266,16 @@ class RuleFSMAgent(BaseAgent):
         self._charge_feint_at = 18
         self._dojo_wait = 0
         self._tactic_override = None
+        self._last_known_pos = None
+        self._last_known_floor = None
+        self._last_opp_stealth = False
+        self._prev_opp_floor = None
+        self._cross_floor_wait_ticks = 0
+        self._saw_opp_enter_portal = False
+        self._stealth_patrol_angle = float(self._rng.uniform(0.0, math.tau))
+        self._stealth_patrol_timer = 0
+        self._parry_seen_ticks = 0
+        self._parry_react_checked = False
         self._action_probs = (
             ("游走试探", 0.55),
             ("白刀压制", 0.25),
@@ -275,6 +302,7 @@ class RuleFSMAgent(BaseAgent):
             "blue_gamble": 0.55,
             "parry_turtle": 0.60,
             "feint_master": 0.65,
+            "dojo_dummy": 0.0,
             "dojo_blue": 0.20,
             "dojo_parry": 0.30,
         }
@@ -379,10 +407,67 @@ class RuleFSMAgent(BaseAgent):
             return ActionCommand(MoveDir.IDLE, CombatAction.HEAL_C)
         if self_f.state == FighterState.CHARGING and combat_mask[CombatAction.RELEASE_BLUE]:
             return ActionCommand(MoveDir.IDLE, CombatAction.RELEASE_BLUE)
+        if self._cross_floor_wait_ticks > 0:
+            # Realistic pursuit hesitation so Boss NEVER teleports instantaneously down stairs!
+            self._tactic_override = "敌方脱战 · 搜寻去向"
+            self._set_probs([("搜寻去向", 0.62), ("警戒守层", 0.28), ("凝血休整", 0.10)])
+            if self._last_known_pos is not None and self._last_known_floor == self_f.floor:
+                lx, ly = self._last_known_pos
+                if math.hypot(lx - self_f.x, ly - self_f.y) > 58.0 and move_mask[int(MoveDir.FORWARD)]:
+                    return ActionCommand(MoveDir.FORWARD, CombatAction.NONE, world_move=steer_toward_point(self_f, lx, ly))
+            return ActionCommand(MoveDir.IDLE, CombatAction.NONE)
         self._tactic_override = "追击换层 · 穿梭楼阁"
         self._set_probs([("追击换层", 0.82), ("穿梭楼阁", 0.12), ("静观走位", 0.06)])
         cmd = make_portal_move_cmd(self_f, opp_f, move_mask)
         return cmd if cmd is not None else ActionCommand(MoveDir.IDLE, CombatAction.NONE)
+
+    def _decide_search_stealth(
+        self,
+        self_f: FighterSnapshot,
+        arena: ArenaSnapshot,
+        move_mask: np.ndarray,
+        combat_mask: np.ndarray,
+    ) -> ActionCommand:
+        """Opponent is hidden in stealth bamboo: NEVER cheat-read their live (x, y)!"""
+        hp_ratio = self_f.hp / max(1.0, self_f.max_hp)
+        if (
+            self_f.state == FighterState.HEALING
+            or (hp_ratio < 0.55 and self_f.heal_charges > 0 and combat_mask[CombatAction.HEAL_C])
+        ):
+            self._tactic_override = "失去视野 · 借隙回春"
+            self._set_probs([("凝血回春", 0.72), ("失去视野", 0.18), ("警戒巡逻", 0.10)])
+            return ActionCommand(MoveDir.IDLE, CombatAction.HEAL_C)
+
+        if self_f.state == FighterState.CHARGING and combat_mask[CombatAction.RELEASE_BLUE]:
+            return ActionCommand(MoveDir.IDLE, CombatAction.RELEASE_BLUE)
+
+        self._tactic_override = "失去视野 · 搜寻草丛"
+        self._set_probs([("失去视野", 0.55), ("搜寻草丛", 0.30), ("警戒游走", 0.15)])
+        layout = get_floor_layout(self_f.floor)
+        fx, fy, fw, fh = (
+            (layout.bounds[0], layout.bounds[1], 0.0, 0.0)
+            if layout.shape == "circle"
+            else (layout.bounds[0] + layout.bounds[2] * 0.5, layout.bounds[1] + layout.bounds[3] * 0.5, layout.bounds[2], layout.bounds[3])
+        )
+        # Head toward last visible position OR patrol around the center / non-stealth ring
+        if self._last_known_pos is not None and self._last_known_floor == self_f.floor:
+            tx, ty = self._last_known_pos
+            if math.hypot(tx - self_f.x, ty - self_f.y) <= 68.0:
+                self._last_known_pos = None
+        if self._last_known_pos is None or self._last_known_floor != self_f.floor:
+            self._stealth_patrol_timer -= 1
+            if self._stealth_patrol_timer <= 0:
+                self._stealth_patrol_angle += float(self._rng.uniform(0.9, 2.2))
+                self._stealth_patrol_timer = int(self._rng.integers(40, 85))
+            patrol_r = min(180.0, max(110.0, (fw or 540.0) * 0.22))
+            tx = fx + math.cos(self._stealth_patrol_angle) * patrol_r
+            ty = fy + math.sin(self._stealth_patrol_angle) * patrol_r
+        else:
+            tx, ty = self._last_known_pos
+
+        if move_mask[int(MoveDir.FORWARD)]:
+            return ActionCommand(MoveDir.FORWARD, CombatAction.NONE, world_move=steer_toward_point(self_f, tx, ty))
+        return ActionCommand(MoveDir.IDLE, CombatAction.NONE)
 
     def _decide_healing(
         self,
@@ -451,6 +536,10 @@ class RuleFSMAgent(BaseAgent):
         dist: float,
         combat_mask: np.ndarray,
     ) -> ActionCommand:
+        if self.style == "dojo_dummy":
+            self._tactic_override = "训练木桩 · 自由试招"
+            self._set_probs([("原地待机", 1.0)])
+            return ActionCommand(MoveDir.IDLE, CombatAction.NONE)
         strafe = self._pick_strafe()
         if self.style == "dojo_blue":
             if self._dojo_wait > 0:
@@ -575,22 +664,25 @@ class RuleFSMAgent(BaseAgent):
             self._set_probs([("怒气觉醒", 0.75), ("蓄力释放", 0.15), ("蓄转闪避", 0.10)])
             return ActionCommand(MoveDir.IDLE, CombatAction.ULTIMATE_V)
 
-        # Reactive feint-dodge cancel when opponent flashes red parry!
+        # Fair human-like feint-dodge cancel when opponent flashes red parry:
+        # roll AT MOST ONCE per parry and only after parry is active or seen >= 6 ticks (+200ms delay)!
         hd = self._habit_deltas()
         if combat_mask[CombatAction.DODGE] and opp_f.state == FighterState.PARRY:
-            cancel_prob_map = {
-                "feint_master": 0.92,
-                "balanced": 0.58,
-                "parry_turtle": 0.50,
-                "white_rush": 0.22,
-                "blue_gamble": 0.08,
-                "novice": 0.05,
-            }
-            c_prob = min(0.95, cancel_prob_map.get(self.style, 0.45) + hd["feint_bias"])
-            if self._rng.random() < c_prob:
-                self._set_probs([("蓄转闪骗振", 0.82), ("侧闪绕后", 0.12), ("取消蓄力", 0.06)])
-                side = self._pick_strafe()
-                return ActionCommand(side, CombatAction.DODGE)
+            if (self._parry_seen_ticks >= 6 or opp_f.parry_active) and not self._parry_react_checked:
+                self._parry_react_checked = True
+                cancel_prob_map = {
+                    "feint_master": 0.42,
+                    "parry_turtle": 0.28,
+                    "balanced": 0.24,
+                    "white_rush": 0.14,
+                    "blue_gamble": 0.08,
+                    "novice": 0.04,
+                }
+                c_prob = min(0.55, cancel_prob_map.get(self.style, 0.22) + hd["feint_bias"] * 0.35)
+                if self._rng.random() < c_prob:
+                    self._set_probs([("蓄转闪骗振", 0.82), ("侧闪绕后", 0.12), ("取消蓄力", 0.06)])
+                    side = self._pick_strafe()
+                    return ActionCommand(side, CombatAction.DODGE)
 
         # Planned feint-dodge cancel (signature move of feint_master + adapted vs parry-heavy players)
         if (
@@ -1003,14 +1095,88 @@ class RuleFSMAgent(BaseAgent):
     ) -> ActionCommand:
         move_mask, combat_mask = compute_action_masks(self_f, opp_f)
 
-        # Multi-floor chase must not be throttled by cached same-floor decisions
+        # Disabled AI training dummy stays completely still on its floor!
+        if self.style == "dojo_dummy":
+            self._tactic_override = "训练木桩 · 自由试招"
+            self._set_probs([("原地待机", 1.0)])
+            return ActionCommand(MoveDir.IDLE, CombatAction.NONE)
+
+        # Real multi-floor isolation: Boss does NOT wallhack which floor you fled to!
         if self_f.floor != opp_f.floor:
+            if self._prev_opp_floor == self_f.floor or self._prev_opp_floor is None:
+                # Only chase through the portal if Boss ACTUALLY saw the player escape near a doorway!
+                saw_near_portal = False
+                if self._last_known_pos is not None and self._last_known_floor == self_f.floor:
+                    lx, ly = self._last_known_pos
+                    if math.hypot(lx - self_f.x, ly - self_f.y) <= self.vision_range and not self._last_opp_stealth:
+                        for pt in get_floor_layout(self_f.floor).portals:
+                            if math.hypot(lx - pt.x, ly - pt.y) <= pt.radius + 95.0:
+                                saw_near_portal = True
+                                break
+                self._saw_opp_enter_portal = saw_near_portal
+                self._cross_floor_wait_ticks = 120 if saw_near_portal else 999999
+            elif self._cross_floor_wait_ticks > 0 and self._saw_opp_enter_portal:
+                self._cross_floor_wait_ticks -= 1
+            self._prev_opp_floor = opp_f.floor
+            if not self._saw_opp_enter_portal:
+                # Stay on own floor patrolling / healing — zero cross-floor wallhack!
+                self._tactic_override = "失去目标 · 守层警戒"
+                self._set_probs([("守层警戒", 0.65), ("凝血休整", 0.20), ("巡逻搜寻", 0.15)])
+                raw_cmd = self._decide_search_stealth(self_f, arena, move_mask, combat_mask)
+                self._tactic_override = "失去目标 · 守层警戒"
+                cmd = self._sanitize_cmd(raw_cmd, move_mask, combat_mask)
+                self._cached_cmd = cmd
+                self._repeat_left = 0
+                return cmd
             self._tactic_override = None
             raw_cmd = self._decide_multifloor(self_f, opp_f, move_mask, combat_mask)
             cmd = self._sanitize_cmd(raw_cmd, move_mask, combat_mask)
             self._cached_cmd = cmd
             self._repeat_left = 0
             return cmd
+        self._prev_opp_floor = opp_f.floor
+        self._cross_floor_wait_ticks = 0
+        self._saw_opp_enter_portal = False
+
+        # If disarmed & unarmed, walk back to pick up dropped weapon with [E]!
+        if self_f.is_unarmed and self_f.state in (FighterState.IDLE, FighterState.MOVE):
+            own_drops = [d for d in arena.ground_drops if d.floor == self_f.floor and d.kind == "weapon"]
+            if own_drops:
+                tgt_d = min(own_drops, key=lambda d: math.hypot(d.x - self_f.x, d.y - self_f.y))
+                dd = math.hypot(tgt_d.x - self_f.x, tgt_d.y - self_f.y)
+                self._tactic_override = "失刃赤手 · 拾回兵器"
+                self._set_probs([("拾回兵器", 0.92), ("拉扯闪避", 0.08)])
+                cmd_pick = ActionCommand(
+                    MoveDir.FORWARD if dd > 40.0 else MoveDir.IDLE,
+                    CombatAction.NONE,
+                    world_move=steer_toward_point(self_f, tgt_d.x, tgt_d.y) if dd > 40.0 else None,
+                    interact=(dd <= 68.0),
+                )
+                self._cached_cmd = cmd_pick
+                self._repeat_left = 0
+                return cmd_pick
+
+        # True vision check: stealth bamboo OR beyond vision range OR occluded behind wall/pillar (>190px)!
+        dist_now = math.hypot(opp_f.x - self_f.x, opp_f.y - self_f.y)
+        wall_blind = (dist_now > 190.0) and floor_los_blocked(self_f.x, self_f.y, opp_f.x, opp_f.y, self_f.floor)
+        out_of_vision = (dist_now > self.vision_range) or wall_blind
+        if (opp_f.in_stealth or out_of_vision) and not self._is_dojo:
+            self._last_opp_stealth = bool(opp_f.in_stealth)
+            raw_cmd = self._decide_search_stealth(self_f, arena, move_mask, combat_mask)
+            if out_of_vision and not opp_f.in_stealth:
+                self._tactic_override = "超出视野 · 警戒巡逻"
+            cmd = self._sanitize_cmd(raw_cmd, move_mask, combat_mask)
+            self._cached_cmd = cmd
+            self._repeat_left = 0
+            return cmd
+        self._last_opp_stealth = False
+        self._last_known_pos = (opp_f.x, opp_f.y)
+        self._last_known_floor = opp_f.floor
+        if opp_f.state == FighterState.PARRY:
+            self._parry_seen_ticks += 1
+        else:
+            self._parry_seen_ticks = 0
+            self._parry_react_checked = False
 
         # Keep ACTION_REPEAT cadence for smooth non-jittery decisions,
         # while still falling back gracefully if cached action becomes illegal.

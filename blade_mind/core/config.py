@@ -283,9 +283,11 @@ BLADE_SHRINE_RADIUS: float = 24.0
 BLADE_SHRINE_DMG_MULT: float = 1.18
 BLADE_SHRINE_STAMINA_MULT: float = 1.35
 
-# Multi-Floor Transition
-FLOOR_TRANSITION_COOLDOWN_TICKS: int = 55
-BAMBOO_REVEAL_DIST: float = 135.0   # Stealth bamboo hides fighter beyond 135 px unless attacking
+# Multi-Floor Transition & Interactive Vision
+FLOOR_TRANSITION_COOLDOWN_TICKS: int = 90
+BAMBOO_REVEAL_DIST: float = 110.0   # Stealth bamboo hides fighter beyond 110 px unless attacking
+BOSS_VISION_RANGE_PX: float = 430.0 # Boss loses target outside vision range or behind walls/floors!
+INTERACT_RADIUS_PX: float = 72.0    # [E] interact radius for portals & ground loot pickups
 
 # Showdown Mode (征神之路) Aegis Break
 AEGIS_BREAK_STUN_TICKS: int = 180   # 3.0 s broken vulnerability

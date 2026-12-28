@@ -61,6 +61,7 @@ class FighterState(IntEnum):
     KO = 18
     HEALING = 19
     AEGIS_BROKEN = 20
+    CHUANG_BU = 21
 
 
 class AIMode(IntEnum):
@@ -89,6 +90,10 @@ class ScreenState(IntEnum):
     IN_GAME = 4
     PAUSE = 5
     SOULJADE_PICK = 6
+    SHOWDOWN_HUB = 7
+    SHOWDOWN_PREP = 8
+    BACKPACK = 9
+    LOOT_BOX = 10
 
 
 class PlayerStyle(IntEnum):
@@ -134,6 +139,17 @@ class EventType(IntEnum):
     SOUL_BLOOM_PICKUP = 28
     AEGIS_BROKEN = 29
     SHRINE_PICKUP = 30
+    CHUANG_BU = 31
+    HERO_TETHER_LOCK = 32
+    HERO_TETHER_DETONATE = 33
+    HERO_TETHER_BREAK = 34
+    FIREBALL_HIT = 35
+    ICE_SHATTER = 36
+    FROST_DASH = 37
+    GROUND_GRAPPLE = 38
+    WEAPON_DROP = 39
+    ITEM_PICKUP = 40
+    WEAPON_SWAP = 41
 
 
 @dataclass(frozen=True)
@@ -145,6 +161,8 @@ class ActionCommand:
     world_move: Optional[Tuple[float, float]] = None
     aim_angle: Optional[float] = None
     grapple_target: Optional[Tuple[float, float]] = None  # Exact clicked world point for 2-step Q grapple
+    interact: bool = False                                # Official Naraka [E] interact key (portal / pickup)
+    attack_variant: str = "h"                             # "h" = LMB Horizontal (平击) | "v" = RMB Vertical (纵击)
 
 
 @dataclass(frozen=True)
@@ -158,6 +176,48 @@ class GrappleSnapshot:
     tip_x: float = 0.0
     tip_y: float = 0.0
     pillar_idx: int = -1
+
+
+@dataclass(frozen=True)
+class ProjectileSnapshot:
+    """Immutable snapshot of a hero skill projectile (fireball / kunlun wave)."""
+
+    proj_id: int
+    owner_id: int
+    kind: str           # "fireball" | "kunlun_wave"
+    floor: int
+    x: float
+    y: float
+    vx: float
+    vy: float
+    radius: float
+    life_ticks: int
+    max_life: int
+    facing: float
+
+
+@dataclass(frozen=True)
+class WeaponItemSnapshot:
+    """One carried weapon slot with authentic 6-tier rarity."""
+
+    weapon_id: str
+    rarity: str = "white"
+
+
+@dataclass(frozen=True)
+class GroundDropSnapshot:
+    """Interactive world pickup on the floor (dropped weapon / healing pill / grapple spool / medkit)."""
+
+    drop_id: int
+    kind: str           # "weapon" | "heal" | "grapple" | "medkit"
+    floor: int
+    x: float
+    y: float
+    weapon_id: str = ""
+    rarity: str = "white"
+    amount: int = 1
+    owner_id: int = -1  # >=0 if disarmed from that fighter
+    label: str = ""
 
 
 @dataclass(frozen=True)
@@ -241,6 +301,25 @@ class FighterSnapshot:
     post_grapple_blue_ticks: int = 0
     souljades: Tuple[str, ...] = ()
     shrine_ticks: int = 0
+    # v3.0 hero / weapon / status effects
+    hero_id: str = "ning_hongye"
+    weapon_id: str = "hengdao"
+    chill_ticks: int = 0
+    burn_ticks: int = 0
+    silence_ticks: int = 0
+    chuangbu_cd: int = 0
+    chuangbu_was_charging: bool = False
+    # v3.2 authentic hero signature mechanics
+    ice_block_ticks: int = 0        # 顾清寒「冰心诀」hexagonal crystal shield
+    ice_dash_charges: int = 0       # 顾清寒「冰寒飞影」2-charge 飞影剑 charges
+    frozen_ticks: int = 0           # 顾清寒 frozen solid statue lock
+    tether_ticks: int = 0           # 宁红夜「赤练无明」active serpent-eye tether countdown
+    tether_broken_ticks: int = 0    # Brief visual flash when LOS snaps the tether
+    # v4.0 disarm drop, unarmed combat & 6-tier weapon rarity
+    is_unarmed: bool = False
+    weapon_rarity: str = "white"
+    active_slot: int = 0
+    attack_variant: str = "h"
 
 
 @dataclass(frozen=True)
@@ -276,6 +355,11 @@ class ArenaSnapshot:
     multi_floor_enabled: bool = True
     blooms: Tuple[SoulBloomSnapshot, ...] = ()
     shrines: Tuple[BladeShrineSnapshot, ...] = ()
+    max_unlocked_floor: int = 5
+    projectiles: Tuple[ProjectileSnapshot, ...] = ()
+    ground_drops: Tuple[GroundDropSnapshot, ...] = ()
+    interact_prompt: str = ""
+    interact_prompt_pos: Tuple[float, float] = (0.0, 0.0)
 
 
 @dataclass
@@ -321,6 +405,9 @@ class MatchSummary:
     stats: RoundStats
     is_match_final: bool = True
     timestamp: str = ""
+    style_source: str = "gru"   # "gru" (PPO online) | "stats" (FSM/Cheat/Showdown empirical)
+    p1_label: str = "少侠 (P1)"
+    p2_label: str = "对手 (P2)"
 
 
 @dataclass
@@ -373,3 +460,29 @@ class TelemetrySnapshot:
     dojo_progress: str = ""
     active_keys: Tuple[str, ...] = ()
     ready_ticks: int = 0
+    # v3.0 hero / weapon / Showdown level telemetry
+    hero_name: str = "宁红夜"
+    weapon_name: str = "横刀"
+    player_level: int = 1
+    player_xp: int = 0
+    next_level_xp: int = 120
+    stage_req_level: int = 1
+    level_suppression_gap: int = 0
+    stage_clear_delay: int = 0
+    # v3.2 Dojo interactive training room telemetry
+    dojo_ai_mode_idx: int = 0
+    dojo_ai_mode_label: str = ""
+    dojo_hero_id: str = "ning_hongye"
+    dojo_weapon_id: str = "hengdao"
+    # v4.0 Infinite Tower & Backpack telemetry
+    tower_mode: bool = False
+    tower_floor: int = 0
+    tower_cleared_awaiting_exit: bool = False
+    boss_vision_range: float = 430.0
+    boss_counter_tag: str = ""
+    tower_affix_label: str = ""
+    inventory_count: int = 0
+    interact_prompt: str = ""
+    equipped_jade_ids: Tuple[str, ...] = ()
+    tower_next_floor: int = 1
+    tower_last_status: str = "new"
