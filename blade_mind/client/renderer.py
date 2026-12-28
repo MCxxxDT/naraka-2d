@@ -932,7 +932,7 @@ def _shift_fighter(f: FighterSnapshot, cx: float, cy: float) -> FighterSnapshot:
 # ---------------------------------------------------------------------------
 # Renderer
 # ---------------------------------------------------------------------------
-SPR = 256
+SPR = 384
 SPC = SPR // 2
 MINIMAP_W = 144
 MINIMAP_H = 104
@@ -941,6 +941,8 @@ DRAWER_W = PANEL_WIDTH  # 320px translucent sliding AI-telemetry drawer
 _PORTRAIT_RAW_CACHE: Dict[str, pygame.Surface] = {}
 _PORTRAIT_CIRCLE_CACHE: Dict[Tuple[str, int, Tuple[int, int, int]], pygame.Surface] = {}
 _WEAPON_ICON_CACHE: Dict[str, Optional[pygame.Surface]] = {}
+_FEATHERED_HERO_CACHE: Dict[Tuple[str, str, int, int], pygame.Surface] = {}
+_WEAPON_FADE_CACHE: Dict[Tuple[str, int, int, str], Optional[pygame.Surface]] = {}
 
 
 def _build_gu_qinghan_portrait(size: int = 256) -> pygame.Surface:
@@ -1096,6 +1098,102 @@ def draw_weapon_icon(
     if border_color is not None:
         pygame.draw.rect(surf, border_color, rect, 1, border_radius=8)
     return True
+
+
+def get_feathered_hero(
+    hero_id: str,
+    side: str = "right",
+    height: int = 720,
+    alpha: int = 238,
+) -> pygame.Surface:
+    """Oversized photoreal hero portrait feathered seamlessly onto dusk key art (cached!)."""
+    key = (hero_id, side, int(height), int(alpha))
+    cached = _FEATHERED_HERO_CACHE.get(key)
+    if cached is not None:
+        return cached
+    raw = get_hero_portrait_raw(hero_id)
+    h = max(64, int(height))
+    iw, ih = raw.get_size()
+    w = max(64, int(round(iw * (h / max(1, ih)))))
+    scaled = pygame.transform.smoothscale(raw, (w, h)).convert_alpha()
+    try:
+        arr_a = pygame.surfarray.pixels_alpha(scaled)
+        xs = np.linspace(0.0, 1.0, w, dtype=np.float32)
+        if side == "right":
+            # Soft left-edge fade so hero melts into left text area + gentle top/bottom edge melt
+            hx = np.clip((xs - 0.04) / 0.42, 0.0, 1.0) ** 1.45
+            hx *= np.clip((1.0 - xs) / 0.06, 0.0, 1.0)
+        elif side == "left":
+            hx = np.clip((0.96 - xs) / 0.42, 0.0, 1.0) ** 1.45
+            hx *= np.clip(xs / 0.06, 0.0, 1.0)
+        else:  # center / both
+            hx = np.clip(xs / 0.25, 0.0, 1.0) * np.clip((1.0 - xs) / 0.25, 0.0, 1.0)
+        ys = np.linspace(0.0, 1.0, h, dtype=np.float32)
+        hy = np.clip(ys / 0.08, 0.0, 1.0) * np.clip((1.0 - ys) / 0.14, 0.0, 1.0)
+        mask = np.outer(hx, hy) * float(alpha)
+        arr_a[:, :] = np.clip(mask, 0, 255).astype(np.uint8)
+        del arr_a
+    except Exception:
+        scaled.set_alpha(int(alpha))
+    if len(_FEATHERED_HERO_CACHE) > 24:
+        _FEATHERED_HERO_CACHE.clear()
+    _FEATHERED_HERO_CACHE[key] = scaled
+    return scaled
+
+
+def get_weapon_art_fade(
+    weapon_id: str,
+    width: int,
+    height: int,
+    mode: str = "card_left",
+) -> Optional[pygame.Surface]:
+    """Blend black-bg weapon art seamlessly with horizontal alpha fade & optional rounded crop."""
+    key = (weapon_id, int(width), int(height), mode)
+    if key in _WEAPON_FADE_CACHE:
+        return _WEAPON_FADE_CACHE[key]
+    raw = get_weapon_icon_raw(weapon_id)
+    if raw is None:
+        _WEAPON_FADE_CACHE[key] = None
+        return None
+    w, h = max(8, int(width)), max(8, int(height))
+    iw, ih = raw.get_size()
+    # Frame spear head + fluttering crimson tassel dramatically inside narrow card crops!
+    if weapon_id == "spear" and mode == "card_left":
+        scale = max(w / max(1, iw), h / max(1, ih)) * 1.12
+        tw = max(1, int(round(iw * scale)))
+        th = max(1, int(round(ih * scale)))
+        sc = pygame.transform.smoothscale(raw, (tw, th))
+        out = pygame.Surface((w, h), pygame.SRCALPHA)
+        # Shift slightly right-anchored so gleaming leaf head & red tassel dominate!
+        out.blit(sc, (int((w - tw) * 0.88), int((h - th) * 0.22)))
+    else:
+        scale = max(w / max(1, iw), h / max(1, ih)) if mode != "contain" else min(w / max(1, iw), h / max(1, ih))
+        tw = max(1, int(round(iw * scale)))
+        th = max(1, int(round(ih * scale)))
+        sc = pygame.transform.smoothscale(raw, (tw, th))
+        out = pygame.Surface((w, h), pygame.SRCALPHA)
+        out.blit(sc, ((w - tw) // 2, (h - th) // 2))
+    try:
+        arr_a = pygame.surfarray.pixels_alpha(out)
+        xs = np.linspace(0.0, 1.0, w, dtype=np.float32)
+        ys = np.linspace(0.0, 1.0, h, dtype=np.float32)
+        if mode == "card_left":
+            hx = np.clip((1.0 - xs) / 0.45, 0.0, 1.0) ** 1.35
+            hy = np.ones(h, dtype=np.float32)
+        elif mode == "hero_left":
+            hx = np.clip((1.0 - xs) / 0.42, 0.0, 1.0) ** 1.35
+            hy = np.clip(ys / 0.14, 0.0, 1.0) * np.clip((1.0 - ys) / 0.14, 0.0, 1.0)
+        else:
+            hx = np.ones(w, dtype=np.float32)
+            hy = np.ones(h, dtype=np.float32)
+        arr_a[:, :] = np.clip(np.outer(hx, hy) * 255.0, 0, 255).astype(np.uint8)
+        del arr_a
+    except Exception:
+        pass
+    if len(_WEAPON_FADE_CACHE) > 48:
+        _WEAPON_FADE_CACHE.clear()
+    _WEAPON_FADE_CACHE[key] = out
+    return out
 
 
 class InkRenderer:
@@ -1353,7 +1451,8 @@ class InkRenderer:
         self.world.blit(self.under, (0, 0))
 
         for i in sorted(visible_ids, key=lambda k: arena.fighters[k].y):
-            self._draw_fighter_sprite(view_fighters[i], i, debug_overlay=telemetry.debug_overlay)
+            in_w = bool(waters) and any(w.contains(arena.fighters[i].x, arena.fighters[i].y) for w in waters)
+            self._draw_fighter_sprite(view_fighters[i], i, debug_overlay=telemetry.debug_overlay, in_water=in_w)
         for i in visible_ids:
             hide_foe = i == 1 and arena.fighters[1].in_stealth and not telemetry.debug_overlay
             if not hide_foe:
@@ -2350,7 +2449,7 @@ class InkRenderer:
             pygame.draw.circle(u, (124, 218, 250, 56), (int(x), int(y)), 30)
             dashed_circle(u, (164, 236, 255, 220), (x, y), 30, 2, 12, -self.frame * 0.05)
 
-    def _draw_fighter_sprite(self, f: FighterSnapshot, idx: int, debug_overlay: bool = False) -> None:
+    def _draw_fighter_sprite(self, f: FighterSnapshot, idx: int, debug_overlay: bool = False, in_water: bool = False) -> None:
         """Articulated 2.5D oblique wuxia character sprite tailored per hero & Chinese weapon."""
         spr = self._sprite_surf
         spr.fill((0, 0, 0, 0))
@@ -2542,15 +2641,16 @@ class InkRenderer:
             pygame.draw.line(spr, arm_col, (sh_x + dir_x * 4, sh_y + 3), (hx, hy), 5)
             pygame.draw.circle(spr, skin, (int(hx), int(hy)), 3)
             if ws.weapon_id == "fist_blade":
-                # Twin curved claw gauntlets strapped over both arms!
+                # Twin 3-claw gauntlets strapped over both arms (~25px exact spec!)
                 f_hand1 = (hx, hy)
                 f_hand2 = pol(sh_x - dir_x * 6, sh_y + 10, ang + 0.35 * dir_x, 14)
                 pygame.draw.line(spr, arm_col, (sh_x - dir_x * 6, sh_y + 4), f_hand2, 5)
                 pygame.draw.circle(spr, skin, (int(f_hand2[0]), int(f_hand2[1])), 3)
-                self._draw_chinese_weapon(spr, "fist_blade", f_hand1, pol(f_hand1[0], f_hand1[1], ang, 24), w_aura, glow_w, ang)
-                self._draw_chinese_weapon(spr, "fist_blade", f_hand2, pol(f_hand2[0], f_hand2[1], ang + 0.25 * dir_x, 22), w_aura, glow_w, ang + 0.25 * dir_x)
+                self._draw_chinese_weapon(spr, "fist_blade", f_hand1, pol(f_hand1[0], f_hand1[1], ang, 25), w_aura, glow_w, ang)
+                self._draw_chinese_weapon(spr, "fist_blade", f_hand2, pol(f_hand2[0], f_hand2[1], ang + 0.25 * dir_x, 23), w_aura, glow_w, ang + 0.25 * dir_x)
             else:
-                wlen = 96 if ws.weapon_id == "spear" else 52
+                # Exact weapon-scale-sheet.png proportions: spear ~160px (132+28), hengdao ~55px!
+                wlen = 132 if ws.weapon_id == "spear" else 55
                 base_pt = pol(hx, hy, ang + math.pi, 28) if ws.weapon_id == "spear" else (hx, hy)
                 tip_pt = pol(hx, hy, ang, wlen)
                 self._draw_chinese_weapon(spr, ws.weapon_id, base_pt, tip_pt, w_aura, glow_w or (3 if w_aura else 0), ang)
@@ -2587,6 +2687,18 @@ class InkRenderer:
         if ko:
             pygame.draw.line(spr, (236, 82, 72), (cx - 10, cy - 10), (cx + 10, cy + 10), 3)
             pygame.draw.line(spr, (236, 82, 72), (cx - 10, cy + 10), (cx + 10, cy - 10), 3)
+
+        # 00-character-sheet.png swimming pose: submerge lower body + draw wake ripple rings!
+        if in_water and not ko:
+            pygame.draw.rect(spr, (0, 0, 0, 0), (0, cy - 2, SPR, SPR - (cy - 2)))
+            for k in range(2):
+                phase = (self.frame * 0.04 + k * 0.5) % 1.0
+                rx_w = int(20 + 26 * phase)
+                ry_w = int(8 + 9 * phase)
+                wa = int((1.0 - phase) * 210)
+                if wa > 10:
+                    pygame.draw.ellipse(spr, (218, 246, 255, wa), (cx - rx_w, cy - ry_w, rx_w * 2, ry_w * 2), 2)
+            pygame.draw.ellipse(spr, (186, 238, 252, 225), (cx - 22, cy - 7, 44, 14), 2)
 
         alpha = 255
         if hidden_enemy:
@@ -2644,34 +2756,47 @@ class InkRenderer:
             return
 
         if weapon_id == "fist_blade":
-            # Twin curved claw gauntlet strapped with leather wraps & aqua steel edge!
-            mid1 = (p0[0] + ux * 12 + nx * 6, p0[1] + uy * 12 + ny * 6)
-            mid2 = (p0[0] + ux * 12 - nx * 6, p0[1] + uy * 12 - ny * 6)
+            # Authentic twin 3-claw fanned steel short-blade gauntlet (~25px, weapon-scale-sheet.png!)
             if aura is not None and glow_w:
-                pygame.draw.line(spr, (*aura, 78), p0, p1, glow_w * 4)
-            pygame.draw.circle(spr, (42, 46, 56), (int(p0[0]), int(p0[1])), 5)
-            pygame.draw.circle(spr, (96, 214, 218), (int(p0[0]), int(p0[1])), 3, 1)
-            pygame.draw.polygon(spr, (216, 242, 248), [p0, mid1, p1, (p0[0] + ux * 18, p0[1] + uy * 18)])
-            pygame.draw.polygon(spr, (158, 224, 234), [p0, mid2, p1, (p0[0] + ux * 18, p0[1] + uy * 18)])
-            pygame.draw.line(spr, (22, 30, 38), p0, p1, 1)
+                pygame.draw.line(spr, (*aura, 72), p0, p1, glow_w * 4)
+            # Round bronze knuckle disk guard
+            pygame.draw.circle(spr, (184, 148, 72), (int(p0[0]), int(p0[1])), 5)
+            pygame.draw.circle(spr, (42, 34, 24), (int(p0[0]), int(p0[1])), 5, 1)
+            for off_deg in (-16.0, 0.0, 16.0):
+                ra = math.radians(off_deg)
+                ca, sa = math.cos(ra), math.sin(ra)
+                dx_c = ux * ca - uy * sa
+                dy_c = ux * sa + uy * ca
+                tip_c = (p0[0] + dx_c * ln, p0[1] + dy_c * ln)
+                base_c = (p0[0] + dx_c * 4, p0[1] + dy_c * 4)
+                pygame.draw.line(spr, (26, 32, 42), base_c, tip_c, 4)
+                pygame.draw.line(spr, (226, 242, 252), base_c, tip_c, 2)
             return
 
-        # Default: 横刀 (Straight Chinese Tang blade + square gilded guard + crimson pommel tassel!)
-        hilt = (p0[0] + ux * 11, p0[1] + uy * 11)
+        # Default: authentic Tang Hengdao (直脊单刃唐横刀 + 切刃斜切尖 + 圆盘镡 + 环首!)
+        hilt = (p0[0] + ux * 12, p0[1] + uy * 12)
         if aura is not None and glow_w:
             pygame.draw.line(spr, (*aura, 76), hilt, p1, glow_w * 4)
             pygame.draw.line(spr, (*aura, 175), hilt, p1, glow_w + 2)
-        # Crimson tassel hanging from pommel
-        tw = math.sin(self.frame * 0.28) * 3.0
-        pygame.draw.line(spr, (224, 52, 48), p0, (p0[0] - ux * 7 + nx * tw, p0[1] - uy * 7 + 5), 2)
-        # Wrapped grip + gilded guard (护手)
-        pygame.draw.line(spr, (20, 18, 24), p0, hilt, 5)
+        # Ring pommel (环首)
+        pygame.draw.circle(spr, (214, 174, 82), (int(p0[0]), int(p0[1])), 4, 2)
+        # Wrapped grip
+        pygame.draw.line(spr, (28, 24, 22), p0, hilt, 5)
+        # Small round bronze disk guard (圆盘镡)
         gx, gy = hilt
-        pygame.draw.line(spr, (228, 178, 76), (gx - nx * 7, gy - ny * 7), (gx + nx * 7, gy + ny * 7), 4)
-        # Straight Tang blade edge & subtle fuller gleam
-        pygame.draw.line(spr, (18, 20, 26), hilt, p1, 6)
-        pygame.draw.line(spr, (232, 238, 248), hilt, p1, 3)
-        pygame.draw.line(spr, (255, 255, 255), (gx + ux * 4, gy + uy * 4), (p1[0] - ux * 3, p1[1] - uy * 3), 1)
+        pygame.draw.ellipse(spr, (214, 172, 78), (gx - 5, gy - 5, 10, 10))
+        pygame.draw.ellipse(spr, (54, 38, 20), (gx - 5, gy - 5, 10, 10), 1)
+        # Straight single-edge Tang blade with flat spine + clipped kissaki tip (切刃)!
+        spine_end = (p1[0] - ux * 7 + nx * 2.5, p1[1] - uy * 7 + ny * 2.5)
+        blade_poly = [
+            (gx + nx * 2.6, gy + ny * 2.6),
+            spine_end,
+            (p1[0] - ny * 1.8, p1[1] + nx * 1.8),
+            (gx - nx * 2.6, gy - ny * 2.6),
+        ]
+        pygame.draw.polygon(spr, (226, 234, 244), blade_poly)
+        pygame.draw.line(spr, (255, 255, 255), (gx - nx * 2.2, gy - ny * 2.2), (p1[0] - ny * 1.8, p1[1] + nx * 1.8), 1)
+        pygame.draw.line(spr, (54, 62, 74), (gx + nx * 2.6, gy + ny * 2.6), spine_end, 1)
 
     def _blade(self, spr: pygame.Surface, p0: Point, p1: Point, aura: Optional[Color], glow_w: int) -> None:
         self._draw_chinese_weapon(spr, "hengdao", p0, p1, aura, glow_w, 0.0)
@@ -3696,101 +3821,81 @@ class InkRenderer:
         p1_lbl = tel.hero_name or get_hero_spec(arena.fighters[0].hero_id).name
         p2_lbl = tel.showdown_boss_name if (tel.game_mode == GameMode.SHOWDOWN_PVE and tel.showdown_boss_name) else get_hero_spec(arena.fighters[1].hero_id).name
         wname = "平局" if winner not in (0, 1) else (f"{p1_lbl} 胜" if winner == 0 else f"{p2_lbl} 胜")
-        out.blit(self._dim_match_surf if match else self._dim_round_surf, (0, 0))
-        w, h = (620, 434) if match else (460, 150)
-        card = pygame.Rect(0, 0, w, h)
-        card.center = (WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2)
-
-        panel = pygame.Surface(card.size, pygame.SRCALPHA)
-        pygame.draw.rect(panel, (15, 18, 26, 236), panel.get_rect(), border_radius=5)
-        pygame.draw.rect(panel, (108, 112, 126, 195), panel.get_rect(), 1, border_radius=5)
-        pygame.draw.rect(panel, (58, 62, 74, 120), panel.get_rect().inflate(-12, -12), 1, border_radius=3)
-        out.blit(panel, card.topleft)
-        # Scroll rods in antique obsidian & gold
-        for ry in (card.y - 7, card.bottom - 7):
-            rod = pygame.Rect(card.x - 14, ry, card.w + 28, 14)
-            pygame.draw.rect(out, (32, 26, 26), rod, border_radius=7)
-            pygame.draw.rect(out, C["ochre_gold"], (rod.x, rod.y, 16, 14), border_radius=7)
-            pygame.draw.rect(out, C["ochre_gold"], (rod.right - 16, rod.y, 16, 14), border_radius=7)
-
         s0, s1 = arena.scores
-        wcol = C["p1_accent"] if winner == 0 else C["red_parry"] if winner == 1 else C["ink_mid"]
         if not match:
-            self.text(out, f"第 {arena.round_index} 回合 · {wname}", 36, wcol, (card.centerx, card.y + 42), "center", "brush", True)
-            self.text(out, f"BO3 比分  {s0} : {s1}", 24, C["ink_dark"], (card.centerx, card.y + 90), "center", "ui", True)
-            self.text(out, "下一回合即将开始…", 14, C["ink_mid"], (card.centerx, card.y + 124), "center")
+            out.blit(self._dim_round_surf, (0, 0))
+            card = pygame.Rect(0, 0, 440, 136)
+            card.center = (WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2)
+            panel = pygame.Surface(card.size, pygame.SRCALPHA)
+            pygame.draw.rect(panel, (14, 15, 18, 212), panel.get_rect(), border_radius=18)
+            pygame.draw.rect(panel, (240, 242, 246, 150), panel.get_rect(), 1, border_radius=18)
+            out.blit(panel, card.topleft)
+            self.text(out, f"第 {arena.round_index} 回合 · {wname}", 34, (246, 246, 248), (card.centerx, card.y + 42), "center", "brush", True)
+            self.text(out, f"BO3  {s0} : {s1}", 26, (212, 214, 220), (card.centerx, card.y + 92), "center", "ui", True)
             return
 
-        is_showdown = tel.game_mode == GameMode.SHOWDOWN_PVE
-        is_dojo = tel.game_mode == GameMode.DOJO_TUTORIAL
-        is_campaign_clear = is_showdown and not tel.tower_mode and winner == 0 and tel.showdown_stage >= tel.showdown_total_stages
-        if tel.tower_mode:
-            top_sub = f"无尽征神塔 · 第 {tel.tower_floor} 层 / ∞"
-            headline = f"止步第 {tel.tower_floor} 层" if winner != 0 else f"已破第 {tel.tower_floor} 层!"
-            pill_txt = f"首领 · {tel.showdown_boss_name}"
-            restart_lbl = f"[R] 再战第 {tel.tower_floor} 层" if winner != 0 else f"进入第 {tel.tower_floor + 1} 层"
-        elif is_showdown:
-            top_sub = "征神终章" if is_campaign_clear else f"征神第 {tel.showdown_stage}/{tel.showdown_total_stages} 关"
-            headline = "登顶落日武阁 · 通关!" if is_campaign_clear else ("折戟落日武阁" if winner != 0 else wname)
-            pill_txt = f"全破 {tel.showdown_total_stages}/{tel.showdown_total_stages} 关" if is_campaign_clear else f"首领 · {tel.showdown_boss_name}"
-            restart_lbl = "[R] 重开征神" if is_campaign_clear else "[R] 再战本关"
-        elif is_dojo:
-            top_sub = "武道试招"
-            headline = "四步试招已成"
-            pill_txt = "道场通关"
-            restart_lbl = "[R] 再练一遍"
-        else:
-            top_sub = "决战终局"
-            headline = wname
-            pill_txt = f"BO3  {s0} : {s1}"
-            restart_lbl = "[R] 再来一局"
+        # docs/ui-mockups/12-result.png — Full-bleed dusk art + feathered hero + monochrome `胜/败`!
+        bg_path = resolve_project_path("assets/images/menu_bg.jpg")
+        if not hasattr(self, "_result_bg"):
+            if bg_path.is_file():
+                try:
+                    raw_bg = pygame.image.load(str(bg_path))
+                    raw_bg = pygame.transform.smoothscale(raw_bg, (WINDOW_WIDTH, WINDOW_HEIGHT))
+                    self._result_bg = raw_bg.convert() if pygame.display.get_surface() is not None else raw_bg
+                except pygame.error:
+                    self._result_bg = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT))
+                    self._result_bg.fill((12, 13, 16))
+            else:
+                self._result_bg = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT))
+                self._result_bg.fill((12, 13, 16))
+            shade = pygame.Surface((760, WINDOW_HEIGHT), pygame.SRCALPHA)
+            for xx in range(760):
+                t = 1.0 - xx / 760.0
+                pygame.draw.line(shade, (8, 9, 12, int(205 * (t ** 1.35))), (xx, 0), (xx, WINDOW_HEIGHT))
+            self._result_bg.blit(shade, (0, 0))
+        out.blit(self._result_bg, (0, 0))
+        hero_show = arena.fighters[0].hero_id if winner != 1 else arena.fighters[1].hero_id
+        feathered = get_feathered_hero(hero_show, side="right", height=720, alpha=238)
+        out.blit(feathered, (WINDOW_WIDTH - feathered.get_width() + 54, 0))
 
-        self.text(out, top_sub, 16, C["ochre_gold"], (card.centerx, card.y + 26), "center", "brush", True)
-        self.text(out, headline, 40 if is_campaign_clear else 44, wcol if not is_campaign_clear else C["blue_tier2"],
-                  (card.centerx, card.y + 68), "center", "brush", True)
-        pill_w = max(168, get_font(20, "ui", True).size(pill_txt)[0] + 40)
-        sc = pygame.Rect(0, 0, pill_w, 38)
-        sc.center = (card.centerx, card.y + 122)
-        pygame.draw.rect(out, (38, 42, 54), sc, border_radius=19)
-        pygame.draw.rect(out, C["vermilion"], sc, 1, border_radius=19)
-        self.text(out, pill_txt, 19, C["ink_dark"], sc.center, "center", "ui", True)
-        pygame.draw.line(out, C["ink_light"], (card.x + 36, card.y + 152), (card.right - 36, card.y + 152), 1)
+        # Left vertical tag ("论剑" / "征神" / "试招")
+        tag_chars = "论剑" if tel.game_mode == GameMode.DUEL_1V1 else ("无尽" if tel.tower_mode else "征神")
+        for ci, ch in enumerate(tag_chars):
+            self.text(out, ch, 18, (206, 208, 214), (48, 134 + ci * 28), "center", "brush", False)
+
+        # Monumental `胜` / `败` / `平`
+        big_char = "胜" if winner == 0 else ("败" if winner == 1 else "平")
+        self.text_outlined(out, big_char, 152, (248, 248, 250), (8, 9, 12), (108, 158), "topleft", "brush", True)
+        pygame.draw.line(out, (246, 246, 248), (112, 344), (266, 344), 3)
+        self.text(out, p1_lbl if winner == 0 else p2_lbl, 38, (244, 244, 248), (112, 372), "topleft", "brush", True)
+
+        if tel.tower_mode:
+            score_lbl = f"第 {tel.tower_floor} 层"
+            restart_lbl = "再来一局" if winner != 0 else "下一层"
+        elif tel.game_mode == GameMode.SHOWDOWN_PVE:
+            score_lbl = f"第 {tel.showdown_stage}/{tel.showdown_total_stages} 关"
+            restart_lbl = "再来一局"
+        elif tel.game_mode == GameMode.DOJO_TUTORIAL:
+            score_lbl = "道场通关"
+            restart_lbl = "再练一遍"
+        else:
+            score_lbl = f"BO3   {s0} : {s1}"
+            restart_lbl = "再来一局"
+        self.text(out, score_lbl, 28, (238, 238, 242), (112, 434), "topleft", "ui", True)
 
         rv = tel.latest_review
-        y = card.y + 162
-        footer_top = card.bottom - 62
-        if tel.coach_status == "ready" and rv is not None:
-            self.text(out, f"【{rv.title}】" if rv.title else "【武评】", 17, C["vermilion"], (card.x + 32, y), "topleft", "brush", True)
-            y += 26
-            for ln in self.wrap(rv.wuxia_comment, 15, card.w - 64, "brush", 3):
-                if y + 22 > footer_top - 44:
-                    break
-                self.text(out, ln, 15, C["ink_dark"], (card.x + 32, y), "topleft", "brush")
-                y += 22
-            y += 6
-            for tip in list(rv.tactical_tips)[:3]:
-                if y + 18 > footer_top - 4:
-                    break
-                wrapped = self.wrap(tip, 13, card.w - 92, "ui", max_lines=2)
-                pygame.draw.circle(out, C["vermilion"], (card.x + 40, y + 8), 3)
-                for ln in wrapped:
-                    if y + 18 > footer_top - 2:
-                        break
-                    self.text(out, ln, 13, C["ink_mid"], (card.x + 52, y), "topleft")
-                    y += 18
-                y += 3
-        else:
-            dots = "." * (1 + (self.frame // 14) % 3)
-            self.text(out, f"复盘推演中{dots}", 22, C["ink_dark"], (card.centerx, card.y + 238), "center", "brush", True)
-            self.text(out, "教练正在回看你的每一次出刀", 14, C["ink_mid"], (card.centerx, card.y + 270), "center")
+        if tel.coach_status == "ready" and rv is not None and rv.title:
+            self.text(out, rv.title, 15, (186, 188, 196), (112, 488), "topleft", "ui")
 
-        pygame.draw.line(out, C["ink_light"], (card.x + 36, footer_top), (card.right - 36, footer_top), 1)
-        pygame.draw.rect(out, (34, 38, 50), RESULT_CARD_REPORT_BTN, border_radius=18)
-        pygame.draw.rect(out, C["ink_light"], RESULT_CARD_REPORT_BTN, 1, border_radius=18)
-        self.text(out, "[H] 打开HTML战报", 13, C["ink_dark"], RESULT_CARD_REPORT_BTN.center, "center", "ui", True)
-        pygame.draw.rect(out, C["vermilion"], RESULT_CARD_RESTART_BTN, border_radius=18)
-        pygame.draw.rect(out, (246, 188, 144), RESULT_CARD_RESTART_BTN, 1, border_radius=18)
-        self.text(out, restart_lbl, 13, (252, 246, 236), RESULT_CARD_RESTART_BTN.center, "center", "ui", True)
-        pygame.draw.rect(out, (34, 38, 50), RESULT_CARD_MENU_BTN, border_radius=18)
-        pygame.draw.rect(out, C["ink_light"], RESULT_CARD_MENU_BTN, 1, border_radius=18)
-        self.text(out, "[M] 返回主页", 13, C["ink_dark"], RESULT_CARD_MENU_BTN.center, "center", "ui", True)
+        # White pill primary CTA (`RESULT_CARD_RESTART_BTN` = (108, 566, 236, 56))
+        rad = RESULT_CARD_RESTART_BTN.h // 2
+        pygame.draw.rect(out, (214, 216, 222), RESULT_CARD_RESTART_BTN, border_radius=rad)
+        pygame.draw.rect(out, (255, 255, 255), RESULT_CARD_RESTART_BTN, 1, border_radius=rad)
+        self.text(out, restart_lbl, 22, (16, 18, 22), (RESULT_CARD_RESTART_BTN.centerx - 16, RESULT_CARD_RESTART_BTN.centery), "center", "ui", True)
+        rk = pygame.Rect(RESULT_CARD_RESTART_BTN.right - 44, RESULT_CARD_RESTART_BTN.centery - 13, 26, 26)
+        pygame.draw.rect(out, (44, 46, 52), rk, 1, border_radius=6)
+        self.text(out, "R", 14, (16, 18, 22), rk.center, "center", "ui", True)
+
+        # Clean monochrome secondary links (`RESULT_CARD_REPORT_BTN`, `RESULT_CARD_MENU_BTN`)
+        self.text(out, "复盘", 18, (216, 218, 224), RESULT_CARD_REPORT_BTN.center, "center", "ui")
+        self.text(out, "返回主页", 18, (216, 218, 224), RESULT_CARD_MENU_BTN.center, "center", "ui")

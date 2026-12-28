@@ -127,16 +127,10 @@ def resolve_key_with_scancode(ev: pygame.event.Event) -> int:
         return mapped
     return k
 
-# Match-over clickable pill buttons centered on full 1280x720 screen
-# (card centered at (640, 360), h=434 -> card.bottom=577 -> btn.y=577-48=529)
-_BTN_Y = 529
-_BTN_W = 172
-_BTN_H = 36
-_BTN_GAP = 14
-_BTN_X0 = WINDOW_WIDTH // 2 - (3 * _BTN_W + 2 * _BTN_GAP) // 2
-RESULT_CARD_REPORT_BTN = pygame.Rect(_BTN_X0, _BTN_Y, _BTN_W, _BTN_H)
-RESULT_CARD_RESTART_BTN = pygame.Rect(_BTN_X0 + _BTN_W + _BTN_GAP, _BTN_Y, _BTN_W, _BTN_H)
-RESULT_CARD_MENU_BTN = pygame.Rect(_BTN_X0 + 2 * (_BTN_W + _BTN_GAP), _BTN_Y, _BTN_W, _BTN_H)
+# Match-over clickable buttons aligned to docs/ui-mockups/12-result.png
+RESULT_CARD_RESTART_BTN = pygame.Rect(108, 566, 236, 56)
+RESULT_CARD_REPORT_BTN = pygame.Rect(374, 574, 96, 40)
+RESULT_CARD_MENU_BTN = pygame.Rect(486, 574, 128, 40)
 
 # Top-right compact clickable pill that toggles the F2 AI-telemetry drawer + ghost/LOS overlay
 AI_DRAWER_TOGGLE_BTN = pygame.Rect(WINDOW_WIDTH - 118, 12, 102, 26)

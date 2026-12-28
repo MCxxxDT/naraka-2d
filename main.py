@@ -98,7 +98,7 @@ class GameApp:
         pygame.init()
         self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
         if not headless:
-            pygame.display.set_caption("永劫无间2D · BLADE-MIND v5.0  (200ms 公平武侠博弈 AI)")
+            pygame.display.set_caption("永劫无间2D · BLADE-MIND v6.0  (200ms 公平武侠博弈 AI)")
             try:
                 pygame.key.stop_text_input()
             except pygame.error:
