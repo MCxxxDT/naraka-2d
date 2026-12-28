@@ -94,6 +94,7 @@ class ScreenState(IntEnum):
     SHOWDOWN_PREP = 8
     BACKPACK = 9
     LOOT_BOX = 10
+    PORTAL_CONFIRM = 11
 
 
 class PlayerStyle(IntEnum):

@@ -378,8 +378,11 @@ class GameScreens:
                         return MenuAction("loot_take_all")
                     if k == pygame.K_TAB:
                         return MenuAction("loot_open_bag")
-                    if k == pygame.K_RETURN:
-                        return MenuAction("loot_continue_next")
+                    if k in (pygame.K_RETURN, pygame.K_ESCAPE):
+                        return MenuAction("resume")
+                elif state == ScreenState.PORTAL_CONFIRM:
+                    if k in (pygame.K_RETURN, pygame.K_e):
+                        return MenuAction("portal_confirm_next")
                     if k == pygame.K_ESCAPE:
                         return MenuAction("resume")
                 elif state == ScreenState.PAUSE:
@@ -501,6 +504,8 @@ class GameScreens:
             self._render_backpack(screen, inventory, owned_jades, heal_charges=heal_charges, grapple_charges=grapple_charges, tower_floor=tower_floor)
         elif state == ScreenState.LOOT_BOX:
             self._render_loot_box(screen, loot_data, tower_floor=tower_floor, inventory=inventory)
+        elif state == ScreenState.PORTAL_CONFIRM:
+            self._render_portal_confirm(screen, tower_floor=tower_floor, loot_data=loot_data)
         elif state == ScreenState.SOULJADE_PICK:
             self._render_souljade_pick(
                 screen, souljade_choices, cleared_stage_title, next_stage_title, owned_jades,
@@ -1332,27 +1337,74 @@ class GameScreens:
             self._draw_text(screen, rt, 14, rcol, rr.center, "center", "ui", True)
         self._draw_text(screen, "已补给" if taken else "待拾取", 11, C["hp_green"] if taken else C["blue_tier2"], (sc.centerx, sc.bottom - 20), "center", "ui", True)
 
-        # Action CTAs: Take All / Continue to N+1 / Save & Exit!
+        # Pure looting CTAs: NO forced exit or floor-skip inside the Loot Box!
+        # Player closes back to floor -> walks to portal [E] to confirm next floor, or [ESC] to pause & exit.
         self._reg_btn(
-            screen, pygame.Rect(panel.x + 42, panel.bottom - 86, 236, 48),
+            screen, pygame.Rect(panel.x + 152, panel.bottom - 86, 268, 48),
             "已全部舔包 ✓" if taken else ("领取（满包掉地）[E]" if bag_full else "一键舔包 [E]"),
             "noop_locked" if taken else "loot_take_all",
-            selected=taken, accent=C["hp_green"] if taken else (C["dodge_gold"] if bag_full else C["blue_tier2"]), font_size=15,
+            selected=taken, accent=C["hp_green"] if taken else (C["dodge_gold"] if bag_full else C["blue_tier2"]), font_size=16,
         )
         self._reg_btn(
-            screen, pygame.Rect(panel.x + 298, panel.bottom - 82, 294, 48),
-            f"继续攀登第 {tower_floor + 1} 层 [Enter]",
-            "loot_continue_next", primary=True, font_size=16,
-        )
-        self._reg_btn(
-            screen, pygame.Rect(panel.x + 612, panel.bottom - 82, 224, 48),
-            "暂歇退出（保存进度）",
-            "loot_save_exit", font_size=15,
+            screen, pygame.Rect(panel.right - 420, panel.bottom - 86, 268, 48),
+            "关闭魂冢 [ESC / Enter]",
+            "resume", primary=True, font_size=16,
         )
         self._draw_text(
             screen,
-            f"说明：点击「继续攀登」或「暂歇退出」都会自动保存至第 {tower_floor + 1} 层进度（下次默认从此续战）",
+            "舔包完成后请前往传送门按 [E] 确认登层，或按 [ESC] 打开暂停菜单暂歇退出（进度已自动保存）",
             11, C["ink_mid"], (panel.centerx, panel.bottom - 18), "center", "ui",
+        )
+
+    # ------------------------------------------------------------------
+    # PORTAL ENTRY CONFIRMATION MODAL (传送门确认登层)
+    # ------------------------------------------------------------------
+    def _render_portal_confirm(
+        self,
+        screen: pygame.Surface,
+        tower_floor: int = 1,
+        loot_data: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        if self._dim_cache is None:
+            self._dim_cache = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+            self._dim_cache.fill((10, 12, 18, 170))
+        screen.blit(self._dim_cache, (0, 0))
+        box = pygame.Rect(0, 0, 560, 290)
+        box.center = (WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2)
+        self._draw_glass_panel(screen, box, alpha=238)
+        pygame.draw.rect(screen, C["portal_gold"], box, 2, border_radius=5)
+
+        nxt_fl = tower_floor + 1
+        bs = build_tower_floor_boss(nxt_fl)
+        theme_cn = FLOOR_LAYOUTS[bs.theme_floor_id].name_cn
+        untaken = bool(loot_data is not None and not loot_data.get("taken", False))
+
+        self._draw_text(screen, f"踏 入 传 送 门  ·  前 往 第 {nxt_fl} 层", 30, C["blue_tier2"], (box.centerx, box.y + 42), "center", "brush", True)
+        pygame.draw.line(screen, C["ink_light"], (box.x + 40, box.y + 76), (box.right - 40, box.y + 76), 1)
+        self._draw_text(
+            screen,
+            f"下层首领：{bs.boss_name}（{bs.archetype_tag}）  ·  环境：{theme_cn}",
+            14, C["ink_dark"], (box.centerx, box.y + 114), "center", "ui", True,
+        )
+        if untaken:
+            self._draw_text(
+                screen,
+                "【提示】本层首领魂冢尚未舔包，确认登层将自动领取剩余战利品（满包武器掉地）。",
+                11, C["dodge_gold"], (box.centerx, box.y + 150), "center", "ui", True,
+            )
+        else:
+            self._draw_text(
+                screen,
+                "当前气血、凝血丸、飞索与背包行囊将完整带入下一层（亦可按 ESC 暂歇退出）。",
+                12, C["ink_mid"], (box.centerx, box.y + 150), "center", "ui",
+            )
+        self._reg_btn(
+            screen, pygame.Rect(box.x + 44, box.bottom - 78, 224, 46),
+            "暂留本层 [ESC]", "resume", font_size=15,
+        )
+        self._reg_btn(
+            screen, pygame.Rect(box.right - 268, box.bottom - 78, 224, 46),
+            f"确认登第 {nxt_fl} 层 [Enter]", "portal_confirm_next", primary=True, font_size=15,
         )
 
     # ------------------------------------------------------------------

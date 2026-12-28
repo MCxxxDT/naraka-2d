@@ -42,7 +42,7 @@ from blade_mind.core.types import (
     TelemetrySnapshot,
 )
 from blade_mind.core.weapons import DEFAULT_WEAPON_ID, get_weapon_display_name, get_weapon_spec
-from blade_mind.core.world_map import NUM_FLOORS
+from blade_mind.core.world_map import NUM_FLOORS, get_floor_layout
 from blade_mind.engine import (
     CombatEngine,
     DojoTutorial,
@@ -925,9 +925,13 @@ class GameApp:
         elif act_name == "loot_open_bag":
             self._return_to_loot_box = True
             self.screen_state = ScreenState.BACKPACK
-        elif act_name == "loot_continue_next":
+        elif act_name in ("loot_continue_next", "portal_confirm_next"):
             self._return_to_loot_box = False
             self._claim_tower_loot()
+            f0 = self.engine.fighters[0]
+            self._tower_hp = max(1.0, f0.hp)
+            self._tower_heals = f0.heal_charges
+            self._tower_grapples = f0.grapple_charges
             self.tower_floor += 1
             self._load_tower_floor()
             self.screen_state = ScreenState.IN_GAME
@@ -1065,7 +1069,7 @@ class GameApp:
 
         # Non-combat menu / pause / backpack / Souljade screens
         if self.screen_state != ScreenState.IN_GAME:
-            if self.screen_state in (ScreenState.PAUSE, ScreenState.BACKPACK, ScreenState.LOOT_BOX):
+            if self.screen_state in (ScreenState.PAUSE, ScreenState.BACKPACK, ScreenState.LOOT_BOX, ScreenState.PORTAL_CONFIRM):
                 # Render paused arena underneath the translucent pause / backpack / loot overlay
                 self.renderer.render(self._arena, [], self._build_telemetry(), screen=self.screen)
             self.screens.render(
@@ -1269,6 +1273,24 @@ class GameApp:
                                     self.screen_state = ScreenState.LOOT_BOX
                                     self.input_handler.reset()
                                     return self._arena
+
+                    # Pressing [E] near an unlocked portal opens confirmation modal (`PORTAL_CONFIRM`)!
+                    if cmd0_human.interact:
+                        f0 = self.engine.fighters[0]
+                        near_drop = any(
+                            d.floor == f0.floor
+                            and d.kind != "loot_box"
+                            and (d.x - f0.x) ** 2 + (d.y - f0.y) ** 2 <= INTERACT_RADIUS_PX ** 2
+                            for d in self.engine._ground_drops
+                        )
+                        if not near_drop:
+                            layout = get_floor_layout(f0.floor)
+                            for pt in layout.portals:
+                                if pt.target_floor <= self.engine._max_unlocked_floor:
+                                    if (pt.x - f0.x) ** 2 + (pt.y - f0.y) ** 2 <= (pt.radius + 28.0) ** 2:
+                                        self.screen_state = ScreenState.PORTAL_CONFIRM
+                                        self.input_handler.reset()
+                                        return self._arena
 
                     self._arena, tick_events = self.engine.step(cmd0_human, ActionCommand())
                     if tick_events:
