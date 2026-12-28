@@ -283,6 +283,7 @@ class CombatEngine:
         self.require_interact_for_portal: bool = False
         self.loot_phase: bool = False
         self.on_pickup_weapon = None  # Optional callback(fighter_id, weapon_id, rarity, replaced_weapon)
+        self.on_drop_weapon = None    # Optional callback(fighter_id, weapon_id, rarity)
 
         self._blooms: List[_SoulBloomState] = []
         self._shrines: List[_BladeShrineState] = []
@@ -2326,6 +2327,8 @@ class CombatEngine:
                     weapon_id=att.weapon_id, rarity=att.weapon_rarity,
                     owner_id=att.fighter_id, label=lbl,
                 )
+                if self.on_drop_weapon is not None:
+                    self.on_drop_weapon(att.fighter_id, att.weapon_id, att.weapon_rarity)
                 att.is_unarmed = True
                 att.weapon_id = "unarmed"
                 dropped_info = lbl

@@ -162,8 +162,10 @@ class GameApp:
         self._tower_cleared_awaiting_exit: bool = False
         self._tower_loot_data: Optional[Dict[str, object]] = None
         self._tower_loot_drop_id: int = -1
+        self._return_to_loot_box: bool = False
         self._current_tower_boss: Optional[TowerBossSpec] = None
         self.engine.on_pickup_weapon = self._handle_weapon_pickup
+        self.engine.on_drop_weapon = self._handle_weapon_drop
         self.screens.setup_hero_id = self.player_hero_id
         self.screens.setup_weapon_id = self.player_weapon_id
         self._cleared_stage_title: str = ""
@@ -223,6 +225,11 @@ class GameApp:
         weapon_id: Optional[str] = None,
     ) -> None:
         self.game_mode = GameMode.DUEL_1V1
+        self.tower_mode = False
+        self._tower_cleared_awaiting_exit = False
+        self._tower_loot_data = None
+        self._tower_loot_drop_id = -1
+        self._return_to_loot_box = False
         self._custom_opponent = None
         if hero_id is not None:
             self.player_hero_id = hero_id
@@ -251,16 +258,37 @@ class GameApp:
         self.screen_state = ScreenState.IN_GAME
         self.restart_match()
 
+    def _handle_weapon_drop(self, fighter_id: int, weapon_id: str, rarity: str) -> None:
+        if fighter_id != 0 or self.game_mode == GameMode.DOJO_TUTORIAL:
+            return
+        # Remove the parried-out weapon from the active inventory slot immediately!
+        slot_idx = self.inventory.active_slot
+        if 0 <= slot_idx < 2:
+            self.inventory.slots[slot_idx] = None
+        if self.tower_mode:
+            self.showdown.tower_inventory_data = self.inventory.to_dict()
+            self.showdown.save_progress()
+
     def _handle_weapon_pickup(self, fighter_id: int, weapon_id: str, rarity: str, replaced: Optional[tuple]) -> None:
         if fighter_id != 0:
             return
-        cur = self.inventory.active_weapon
-        if cur is not None and (cur.weapon_id, cur.rarity) != (weapon_id, rarity) and replaced is not None:
-            # Store previous weapon cleanly inside reserve backpack (or empty second slot!)
-            self.inventory.add_weapon(replaced[0], replaced[1], auto_equip_empty=True)
         from blade_mind.engine.tower import WeaponItem
-        self.inventory.slots[self.inventory.active_slot] = WeaponItem(weapon_id, rarity)
+        slot_idx = self.inventory.active_slot
+        cur = self.inventory.slots[slot_idx]
+        if cur is not None and (cur.weapon_id, cur.rarity) != (weapon_id, rarity) and replaced is not None:
+            res = self.inventory.add_weapon(replaced[0], replaced[1], auto_equip_empty=True)
+            if res == "full":
+                f0 = self.engine.fighters[0]
+                self.engine.spawn_ground_drop(
+                    kind="weapon", floor=f0.floor, x=f0.x + 36.0, y=f0.y,
+                    weapon_id=replaced[0], rarity=replaced[1], owner_id=0,
+                    label=get_weapon_display_name(replaced[0], replaced[1]),
+                )
+        self.inventory.slots[slot_idx] = WeaponItem(weapon_id, rarity)
         self.player_weapon_id = weapon_id
+        if self.tower_mode:
+            self.showdown.tower_inventory_data = self.inventory.to_dict()
+            self.showdown.save_progress()
 
     def swap_weapon_slot(self, slot_idx: int) -> bool:
         item = self.inventory.swap_slot(slot_idx)
@@ -339,7 +367,18 @@ class GameApp:
         self._tower_loot_data["taken"] = True
         w_id = str(self._tower_loot_data.get("weapon_id", DEFAULT_WEAPON_ID))
         w_rar = str(self._tower_loot_data.get("rarity", "white"))
-        self.inventory.add_weapon(w_id, w_rar)
+        f0 = self.engine.fighters[0]
+        if not self._tower_loot_data.get("weapon_taken", False):
+            self._tower_loot_data["weapon_taken"] = True
+            res = self.inventory.add_weapon(w_id, w_rar)
+            if res == "full":
+                # NEVER silently delete a dropped weapon when the 8-slot bag is full!
+                lbl = get_weapon_display_name(w_id, w_rar)
+                self.engine.spawn_ground_drop(
+                    kind="weapon", floor=f0.floor, x=f0.x + 44.0, y=f0.y,
+                    weapon_id=w_id, rarity=w_rar, owner_id=-1, label=lbl,
+                )
+                self._tower_loot_data["overflow_msg"] = f"背包已满，{lbl} 已掉落地面（可 [Tab] 清理后 [E] 拾回）！"
         jade_spec = self._tower_loot_data.get("jade_spec")
         if jade_spec is not None:
             jid = jade_spec.jade_id
@@ -348,7 +387,6 @@ class GameApp:
             self.inventory.add_jade(jid)
         else:
             self.showdown.grant_bonus_xp(120)
-        f0 = self.engine.fighters[0]
         f0.heal_charges = min(6, f0.heal_charges + int(self._tower_loot_data.get("pills", 1)))
         f0.grapple_charges = min(f0.grapple_max_charges + 2, f0.grapple_charges + int(self._tower_loot_data.get("spools", 2)))
         f0.heal(float(self._tower_loot_data.get("medkit_hp", 220)))
@@ -370,6 +408,34 @@ class GameApp:
             grapples=self._tower_grapples,
             inventory_dict=self.inventory.to_dict(),
         )
+
+    def _swap_loot_weapon_into_active(self) -> None:
+        if not self._tower_loot_data or self._tower_loot_data.get("weapon_taken", False):
+            return
+        from blade_mind.engine.tower import WeaponItem
+        w_id = str(self._tower_loot_data.get("weapon_id", DEFAULT_WEAPON_ID))
+        w_rar = str(self._tower_loot_data.get("rarity", "white"))
+        slot_idx = self.inventory.active_slot
+        old = self.inventory.slots[slot_idx]
+        self.inventory.slots[slot_idx] = WeaponItem(w_id, w_rar)
+        self._tower_loot_data["weapon_taken"] = True
+        f0 = self.engine.fighters[0]
+        f0.weapon_id = w_id
+        f0.weapon_rarity = w_rar
+        f0.is_unarmed = False
+        self.player_weapon_id = w_id
+        if old is not None:
+            res = self.inventory.add_weapon(old.weapon_id, old.rarity, auto_equip_empty=True)
+            if res == "full":
+                self.engine.spawn_ground_drop(
+                    kind="weapon", floor=f0.floor, x=f0.x + 42.0, y=f0.y,
+                    weapon_id=old.weapon_id, rarity=old.rarity, owner_id=0,
+                    label=old.display_name,
+                )
+                self._tower_loot_data["overflow_msg"] = f"已换上 {get_weapon_display_name(w_id, w_rar)}，原 {old.display_name} 已掉落地面！"
+        self._arena = self.engine.get_snapshot()
+        self.showdown.tower_inventory_data = self.inventory.to_dict()
+        self.showdown.save_progress()
 
     def _save_tower_state_on_exit(self) -> None:
         if not self.tower_mode:
@@ -543,6 +609,13 @@ class GameApp:
 
     def start_dojo_mode(self) -> None:
         self.game_mode = GameMode.DOJO_TUTORIAL
+        self.tower_mode = False
+        self._tower_cleared_awaiting_exit = False
+        self._tower_loot_data = None
+        self._tower_loot_drop_id = -1
+        self._return_to_loot_box = False
+        self._current_tower_boss = None
+        self.dojo_ai_mode_idx = 0  # ALWAYS start Dojo with stationary dummy (AI OFF)!
         self.spectator_mode = False
         self.slow_motion = False
         self.dojo.reset()
@@ -847,12 +920,19 @@ class GameApp:
             self.start_tower_mode(start_floor=max(1, int(payload.get("floor", 1))), resume=False)
         elif act_name == "loot_take_all":
             self._claim_tower_loot()
+        elif act_name == "loot_swap_weapon":
+            self._swap_loot_weapon_into_active()
+        elif act_name == "loot_open_bag":
+            self._return_to_loot_box = True
+            self.screen_state = ScreenState.BACKPACK
         elif act_name == "loot_continue_next":
+            self._return_to_loot_box = False
             self._claim_tower_loot()
             self.tower_floor += 1
             self._load_tower_floor()
             self.screen_state = ScreenState.IN_GAME
         elif act_name == "loot_save_exit":
+            self._return_to_loot_box = False
             self._save_tower_state_on_exit()
             self.screen_state = ScreenState.SHOWDOWN_HUB
         elif act_name == "save_exit_tower":
@@ -872,16 +952,42 @@ class GameApp:
                 self.showdown.save_progress()
         elif act_name == "bag_swap_slot":
             self.swap_weapon_slot(int(payload.get("slot_idx", 0)))
+            if self.tower_mode:
+                self.showdown.tower_inventory_data = self.inventory.to_dict()
+                self.showdown.save_progress()
         elif act_name == "bag_equip":
-            if self.inventory.equip_from_bag(int(payload["bag_idx"]), int(payload.get("slot_idx", 0))):
-                it = self.inventory.active_weapon
-                if it is not None:
-                    f0 = self.engine.fighters[0]
-                    f0.weapon_id = it.weapon_id
-                    f0.weapon_rarity = it.rarity
-                    f0.is_unarmed = False
-                    self.player_weapon_id = it.weapon_id
-                    self._arena = self.engine.get_snapshot()
+            s_idx = int(payload.get("slot_idx", 0))
+            if self.inventory.equip_from_bag(int(payload["bag_idx"]), s_idx):
+                if s_idx == self.inventory.active_slot:
+                    it = self.inventory.active_weapon
+                    if it is not None:
+                        f0 = self.engine.fighters[0]
+                        f0.weapon_id = it.weapon_id
+                        f0.weapon_rarity = it.rarity
+                        f0.is_unarmed = False
+                        self.player_weapon_id = it.weapon_id
+                        self._arena = self.engine.get_snapshot()
+                if self.tower_mode:
+                    self.showdown.tower_inventory_data = self.inventory.to_dict()
+                    self.showdown.save_progress()
+        elif act_name == "bag_drop_slot":
+            s_idx = int(payload.get("slot_idx", 0))
+            if s_idx in (0, 1) and self.inventory.slots[s_idx] is not None:
+                it = self.inventory.slots[s_idx]
+                self.inventory.slots[s_idx] = None
+                f0 = self.engine.fighters[0]
+                self.engine.spawn_ground_drop(
+                    kind="weapon", floor=f0.floor, x=f0.x + 36.0, y=f0.y,
+                    weapon_id=it.weapon_id, rarity=it.rarity, owner_id=0,
+                    label=it.display_name,
+                )
+                if s_idx == self.inventory.active_slot:
+                    f0.is_unarmed = True
+                    f0.weapon_id = "unarmed"
+                self._arena = self.engine.get_snapshot()
+                if self.tower_mode:
+                    self.showdown.tower_inventory_data = self.inventory.to_dict()
+                    self.showdown.save_progress()
         elif act_name == "bag_drop":
             it = self.inventory.drop_from_bag(int(payload["bag_idx"]))
             if it is not None:
@@ -892,6 +998,9 @@ class GameApp:
                     label=it.display_name,
                 )
                 self._arena = self.engine.get_snapshot()
+                if self.tower_mode:
+                    self.showdown.tower_inventory_data = self.inventory.to_dict()
+                    self.showdown.save_progress()
         elif act_name == "start_showdown":
             self.start_showdown_mode()
         elif act_name == "open_duel_setup":
@@ -920,7 +1029,11 @@ class GameApp:
         elif act_name == "back_menu":
             self.screen_state = ScreenState.MAIN_MENU
         elif act_name == "resume":
-            self.screen_state = ScreenState.IN_GAME
+            if self._return_to_loot_box and self.screen_state == ScreenState.BACKPACK:
+                self._return_to_loot_box = False
+                self.screen_state = ScreenState.LOOT_BOX
+            else:
+                self.screen_state = ScreenState.IN_GAME
         elif act_name == "restart":
             self.screen_state = ScreenState.IN_GAME
             self.restart_match()
