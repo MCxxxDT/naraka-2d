@@ -162,6 +162,7 @@ class ActionCommand:
     aim_angle: Optional[float] = None
     grapple_target: Optional[Tuple[float, float]] = None  # Exact clicked world point for 2-step Q grapple
     interact: bool = False                                # Official Naraka [E] interact key (portal / pickup)
+    attack_variant: str = "h"                             # "h" = LMB Horizontal (平击) | "v" = RMB Vertical (纵击)
 
 
 @dataclass(frozen=True)
@@ -318,6 +319,7 @@ class FighterSnapshot:
     is_unarmed: bool = False
     weapon_rarity: str = "white"
     active_slot: int = 0
+    attack_variant: str = "h"
 
 
 @dataclass(frozen=True)

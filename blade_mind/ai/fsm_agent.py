@@ -232,6 +232,8 @@ class RuleFSMAgent(BaseAgent):
         self._cross_floor_wait_ticks: int = 0
         self._stealth_patrol_angle: float = float(self._rng.uniform(0.0, math.tau))
         self._stealth_patrol_timer: int = 0
+        self._parry_seen_ticks: int = 0
+        self._parry_react_checked: bool = False
         self._action_probs: Tuple[Tuple[str, float], ...] = (
             ("游走试探", 0.55),
             ("白刀压制", 0.25),
@@ -272,6 +274,8 @@ class RuleFSMAgent(BaseAgent):
         self._saw_opp_enter_portal = False
         self._stealth_patrol_angle = float(self._rng.uniform(0.0, math.tau))
         self._stealth_patrol_timer = 0
+        self._parry_seen_ticks = 0
+        self._parry_react_checked = False
         self._action_probs = (
             ("游走试探", 0.55),
             ("白刀压制", 0.25),
@@ -660,22 +664,25 @@ class RuleFSMAgent(BaseAgent):
             self._set_probs([("怒气觉醒", 0.75), ("蓄力释放", 0.15), ("蓄转闪避", 0.10)])
             return ActionCommand(MoveDir.IDLE, CombatAction.ULTIMATE_V)
 
-        # Reactive feint-dodge cancel when opponent flashes red parry!
+        # Fair human-like feint-dodge cancel when opponent flashes red parry:
+        # roll AT MOST ONCE per parry and only after parry is active or seen >= 6 ticks (+200ms delay)!
         hd = self._habit_deltas()
         if combat_mask[CombatAction.DODGE] and opp_f.state == FighterState.PARRY:
-            cancel_prob_map = {
-                "feint_master": 0.92,
-                "balanced": 0.58,
-                "parry_turtle": 0.50,
-                "white_rush": 0.22,
-                "blue_gamble": 0.08,
-                "novice": 0.05,
-            }
-            c_prob = min(0.95, cancel_prob_map.get(self.style, 0.45) + hd["feint_bias"])
-            if self._rng.random() < c_prob:
-                self._set_probs([("蓄转闪骗振", 0.82), ("侧闪绕后", 0.12), ("取消蓄力", 0.06)])
-                side = self._pick_strafe()
-                return ActionCommand(side, CombatAction.DODGE)
+            if (self._parry_seen_ticks >= 6 or opp_f.parry_active) and not self._parry_react_checked:
+                self._parry_react_checked = True
+                cancel_prob_map = {
+                    "feint_master": 0.42,
+                    "parry_turtle": 0.28,
+                    "balanced": 0.24,
+                    "white_rush": 0.14,
+                    "blue_gamble": 0.08,
+                    "novice": 0.04,
+                }
+                c_prob = min(0.55, cancel_prob_map.get(self.style, 0.22) + hd["feint_bias"] * 0.35)
+                if self._rng.random() < c_prob:
+                    self._set_probs([("蓄转闪骗振", 0.82), ("侧闪绕后", 0.12), ("取消蓄力", 0.06)])
+                    side = self._pick_strafe()
+                    return ActionCommand(side, CombatAction.DODGE)
 
         # Planned feint-dodge cancel (signature move of feint_master + adapted vs parry-heavy players)
         if (
@@ -1165,6 +1172,11 @@ class RuleFSMAgent(BaseAgent):
         self._last_opp_stealth = False
         self._last_known_pos = (opp_f.x, opp_f.y)
         self._last_known_floor = opp_f.floor
+        if opp_f.state == FighterState.PARRY:
+            self._parry_seen_ticks += 1
+        else:
+            self._parry_seen_ticks = 0
+            self._parry_react_checked = False
 
         # Keep ACTION_REPEAT cadence for smooth non-jittery decisions,
         # while still falling back gracefully if cached action becomes illegal.

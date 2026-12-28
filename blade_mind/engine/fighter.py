@@ -112,6 +112,7 @@ class Fighter:
         self.is_unarmed: bool = False
         self.weapon_rarity: str = DEFAULT_RARITY_ID
         self.active_slot: int = 0
+        self.attack_variant: str = "h"
 
         self.parry_active: bool = False
         self.parry_recovery: bool = False
@@ -172,6 +173,7 @@ class Fighter:
         self.is_unarmed = self.weapon_id == "unarmed"
         self.weapon_rarity = weapon_rarity or DEFAULT_RARITY_ID
         self.active_slot = int(active_slot)
+        self.attack_variant = "h"
         self.base_dmg_mult = float(base_dmg_mult)
         self.chill_ticks = 0
         self.burn_ticks = 0
@@ -372,6 +374,32 @@ class Fighter:
                 )
         else:
             return None
+        # v4.2 Authentic Naraka RMB Vertical Heavy (`纵击`): narrower, longer, stronger Aegis break!
+        if (
+            self.attack_variant == "v"
+            and not self.is_unarmed
+            and st in (
+                FighterState.WHITE_1,
+                FighterState.WHITE_2,
+                FighterState.WHITE_3,
+                FighterState.BLUE_RELEASE_1,
+                FighterState.BLUE_RELEASE_2,
+            )
+        ):
+            return AttackSpec(
+                startup=sp.startup, active=sp.active, recovery=sp.recovery,
+                range_px=sp.range_px * 1.20,
+                arc_deg=max(32.0, sp.arc_deg * 0.68),
+                lunge_speed=sp.lunge_speed * 1.16,
+                damage=sp.damage * 1.18,
+                hitstun=sp.hitstun + 2,
+                knockback_px=sp.knockback_px * 1.18,
+                is_blue=sp.is_blue,
+                stamina_cost=sp.stamina_cost,
+                aegis_damage=sp.aegis_damage * 1.28 * rar_aegis,
+                cancel_start=sp.cancel_start,
+                cancel_end=sp.cancel_end,
+            )
         if abs(rar_aegis - 1.0) > 1e-4:
             return AttackSpec(
                 startup=sp.startup, active=sp.active, recovery=sp.recovery,
@@ -470,4 +498,5 @@ class Fighter:
             is_unarmed=self.is_unarmed,
             weapon_rarity=self.weapon_rarity,
             active_slot=self.active_slot,
+            attack_variant=self.attack_variant,
         )

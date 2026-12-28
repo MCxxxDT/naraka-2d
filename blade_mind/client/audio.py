@@ -1,13 +1,18 @@
-"""Procedural combat audio for BLADE-MIND: every SFX is synthesized in memory with numpy.
+"""Warm Wuxia Procedural Audio Engine for BLADE-MIND v4.2 (numpy, zero external wavs).
 
-No external wav files. Safe on headless CI: if no audio device is available the manager
-silently degrades to ``enabled=False`` (waveforms are still synthesized and inspectable).
+Completely remastered DSP pipeline to eliminate aliasing, piercing sine whistles,
+harsh white-noise hiss, and clipping:
+  - Strict anti-aliasing partial cutoff (<= 4800 Hz on steel rings, <= 3400 Hz on impacts).
+  - Warm bamboo/silk/wood foley via FFT soft low-pass + pink-weighted noise.
+  - Subtle courtyard early-reflection reverb tail (19ms, 33ms, 51ms, 71ms taps).
+  - Soft analog tanh limiter + conservative headroom (0.38-0.74 peak) + per-sound cooldown.
+  - Chinese pentatonic (宫商角徵羽) jade/guzheng chimes for charge, heal, bloom & shrine.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Tuple
 
 import numpy as np
 
@@ -17,27 +22,39 @@ SAMPLE_RATE: int = 44100
 
 
 # ---------------------------------------------------------------------------
-# DSP helpers (all return float64 mono arrays in roughly [-1, 1])
+# DSP & Mastering Helpers (warm, alias-free, courtyard reverb)
 # ---------------------------------------------------------------------------
 def _time(dur: float) -> np.ndarray:
-    return np.arange(int(SAMPLE_RATE * dur), dtype=np.float64) / SAMPLE_RATE
+    return np.arange(max(1, int(SAMPLE_RATE * dur)), dtype=np.float64) / SAMPLE_RATE
 
 
 def _noise(n: int, rng: np.random.Generator) -> np.ndarray:
     return rng.uniform(-1.0, 1.0, n)
 
 
+def _pink_noise(n: int, rng: np.random.Generator) -> np.ndarray:
+    """Warm -3dB/oct pink noise (eliminates harsh digital hiss!)."""
+    w = rng.standard_normal(n)
+    spec = np.fft.rfft(w)
+    freqs = np.fft.rfftfreq(n, 1.0 / SAMPLE_RATE)
+    scale = 1.0 / np.maximum(np.sqrt(freqs / 120.0), 0.7)
+    scale[0] = 0.0
+    out = np.fft.irfft(spec * scale, n)
+    m = float(np.max(np.abs(out))) if len(out) else 0.0
+    return out / m if m > 1e-9 else out
+
+
 def _bandpass(x: np.ndarray, lo: float, hi: float) -> np.ndarray:
-    """Zero-phase FFT band-pass with soft raised-cosine skirts."""
+    """Zero-phase FFT band-pass with generous smooth cosine skirts."""
     spec = np.fft.rfft(x)
     freqs = np.fft.rfftfreq(len(x), 1.0 / SAMPLE_RATE)
     mask = np.ones_like(freqs)
     if lo > 0:
-        w = max(lo * 0.4, 20.0)
-        mask *= np.clip((freqs - (lo - w)) / (2 * w), 0.0, 1.0)
+        w = max(lo * 0.55, 25.0)
+        mask *= 0.5 - 0.5 * np.cos(math.pi * np.clip((freqs - (lo - w)) / (2 * w), 0.0, 1.0))
     if hi < SAMPLE_RATE / 2:
-        w = max(hi * 0.3, 20.0)
-        mask *= np.clip(((hi + w) - freqs) / (2 * w), 0.0, 1.0)
+        w = max(hi * 0.45, 40.0)
+        mask *= 0.5 + 0.5 * np.cos(math.pi * np.clip((freqs - (hi - w)) / (2 * w), 0.0, 1.0))
     return np.fft.irfft(spec * mask, len(x))
 
 
@@ -49,7 +66,7 @@ def _highpass(x: np.ndarray, lo: float) -> np.ndarray:
     return _bandpass(x, lo, SAMPLE_RATE / 2)
 
 
-def _exp_env(t: np.ndarray, decay: float, attack: float = 0.002) -> np.ndarray:
+def _exp_env(t: np.ndarray, decay: float, attack: float = 0.004) -> np.ndarray:
     env = np.exp(-t / max(decay, 1e-4))
     if attack > 0:
         env *= 1.0 - np.exp(-t / attack)
@@ -57,18 +74,17 @@ def _exp_env(t: np.ndarray, decay: float, attack: float = 0.002) -> np.ndarray:
 
 
 def _bell_env(t: np.ndarray, peak: float, total: float) -> np.ndarray:
-    """Smooth asymmetric swell used by whooshes (peak at ``peak`` fraction)."""
     u = np.clip(t / max(total, 1e-4), 0.0, 1.0)
-    rise = np.sin(0.5 * math.pi * np.clip(u / peak, 0.0, 1.0)) ** 2
-    fall = np.cos(0.5 * math.pi * np.clip((u - peak) / (1.0 - peak), 0.0, 1.0)) ** 2
+    rise = np.sin(0.5 * math.pi * np.clip(u / max(peak, 1e-3), 0.0, 1.0)) ** 2
+    fall = np.cos(0.5 * math.pi * np.clip((u - peak) / max(1.0 - peak, 1e-3), 0.0, 1.0)) ** 2
     return np.where(u < peak, rise, fall)
 
 
 def _sine(freq, t: np.ndarray, phase: float = 0.0) -> np.ndarray:
-    freq_arr = np.asarray(freq, dtype=np.float64)
-    if freq_arr.ndim == 0:
-        return np.sin(2 * math.pi * float(freq_arr) * t + phase)
-    ph = 2 * math.pi * np.cumsum(freq_arr) / SAMPLE_RATE
+    arr = np.asarray(freq, dtype=np.float64)
+    if arr.ndim == 0:
+        return np.sin(2.0 * math.pi * float(arr) * t + phase)
+    ph = 2.0 * math.pi * np.cumsum(arr) / SAMPLE_RATE
     return np.sin(ph + phase)
 
 
@@ -77,21 +93,24 @@ def _sweep(f0: float, f1: float, t: np.ndarray, curve: float = 1.0) -> np.ndarra
     return f0 + (f1 - f0) * u
 
 
-def _bell(t: np.ndarray, fc: float, partials: Iterable[Tuple[float, float, float]]) -> np.ndarray:
-    """Inharmonic bell: partials are (freq_ratio, amplitude, decay_seconds)."""
+def _bell(t: np.ndarray, fc: float, partials: Iterable[Tuple[float, float, float]], max_hz: float = 4800.0) -> np.ndarray:
+    """Alias-free warm harmonic/inharmonic bell (strictly capped below max_hz)."""
     out = np.zeros_like(t)
     for ratio, amp, decay in partials:
-        out += amp * _sine(fc * ratio, t) * _exp_env(t, decay, 0.0008)
+        freq = fc * ratio
+        if freq > max_hz:
+            continue
+        out += amp * _sine(freq, t) * _exp_env(t, decay, 0.0025)
     return out
 
 
-_METAL = ((1.0, 1.0, 0.55), (2.76, 0.7, 0.38), (5.40, 0.5, 0.26), (8.93, 0.32, 0.18), (13.3, 0.18, 0.1))
-_JADE = ((1.0, 1.0, 0.5), (2.0, 0.35, 0.3), (3.0, 0.16, 0.18), (4.17, 0.1, 0.1))
-_GONG = ((1.0, 1.0, 1.6), (1.51, 0.7, 1.3), (2.0, 0.6, 1.1), (2.63, 0.45, 0.9), (3.87, 0.3, 0.6), (5.2, 0.18, 0.4))
+# Warm antique bronze, jade & deep pavilion gong partials (no shrill Nyquist foldback!)
+_WARM_STEEL = ((1.0, 0.90, 0.42), (1.98, 0.42, 0.25), (2.76, 0.24, 0.16), (3.85, 0.11, 0.09))
+_WARM_JADE = ((1.0, 1.0, 0.55), (2.0, 0.26, 0.30), (3.0, 0.09, 0.16))
+_WARM_GONG = ((1.0, 1.0, 1.5), (1.50, 0.52, 1.15), (2.01, 0.38, 0.95), (2.68, 0.22, 0.72), (3.42, 0.11, 0.45))
 
 
 def _pad(*layers: Tuple[np.ndarray, float, float]) -> np.ndarray:
-    """Mix (signal, gain, start_seconds) layers into one buffer."""
     end = max(int(start * SAMPLE_RATE) + len(sig) for sig, _g, start in layers)
     out = np.zeros(end, dtype=np.float64)
     for sig, gain, start in layers:
@@ -100,398 +119,364 @@ def _pad(*layers: Tuple[np.ndarray, float, float]) -> np.ndarray:
     return out
 
 
-def _fade_edges(x: np.ndarray, ms: float = 3.0) -> np.ndarray:
+def _fade_edges(x: np.ndarray, ms: float = 5.0) -> np.ndarray:
     n = min(int(SAMPLE_RATE * ms / 1000.0), len(x) // 2)
     if n > 0:
-        ramp = np.linspace(0.0, 1.0, n)
+        ramp = 0.5 - 0.5 * np.cos(np.linspace(0.0, math.pi, n))
+        x = x.copy()
         x[:n] *= ramp
         x[-n:] *= ramp[::-1]
     return x
 
 
-def _norm(x: np.ndarray, peak: float = 0.9) -> np.ndarray:
-    m = float(np.max(np.abs(x))) if len(x) else 0.0
-    return x * (peak / m) if m > 1e-9 else x
+def _room_reverb(x: np.ndarray, wet: float = 0.14) -> np.ndarray:
+    """Short wooden courtyard early reflections so SFX sit smoothly in space."""
+    if wet <= 1e-4 or len(x) < 16:
+        return x
+    taps = ((0.019, 0.38), (0.033, 0.26), (0.051, 0.18), (0.071, 0.11))
+    extra = int(SAMPLE_RATE * 0.085)
+    rev = np.zeros(len(x) + extra, dtype=np.float64)
+    damped = _lowpass(x, 2600.0)
+    for delay_s, g in taps:
+        d = int(SAMPLE_RATE * delay_s)
+        rev[d : d + len(damped)] += damped * g
+    dry = np.zeros_like(rev)
+    dry[: len(x)] = x
+    return dry * (1.0 - wet * 0.3) + rev * wet
+
+
+def _master(x: np.ndarray, peak: float = 0.62, lp_hz: float = 4200.0, reverb_wet: float = 0.12) -> np.ndarray:
+    """Remove DC, warm low-pass, add subtle courtyard space, soft-limit, normalize cleanly."""
+    if len(x) == 0:
+        return x
+    y = x - float(np.mean(x))
+    y = _lowpass(y, lp_hz)
+    y = _room_reverb(y, wet=reverb_wet)
+    m = float(np.max(np.abs(y)))
+    if m > 1e-9:
+        y = y / m
+    y = np.tanh(y * 1.25) / math.tanh(1.25)
+    y = _fade_edges(y, ms=6.0)
+    m2 = float(np.max(np.abs(y)))
+    return y * (peak / m2) if m2 > 1e-9 else y
 
 
 # ---------------------------------------------------------------------------
-# Individual sound recipes
+# Warm Wuxia Foley Recipes (35 sounds)
 # ---------------------------------------------------------------------------
-def _snd_whoosh(rng, dur=0.30, lo=1100.0, hi=6500.0, level=1.0) -> np.ndarray:
+def _snd_whoosh(rng, dur=0.22, lo=360.0, hi=2200.0, level=1.0) -> np.ndarray:
+    """Silky bamboo-wind sword cut (warm mid swoosh, zero hiss)."""
     t = _time(dur)
-    body = _bandpass(_noise(len(t), rng), lo, hi) * _bell_env(t, 0.38, dur)
-    air = _sine(_sweep(700, 2600, t), t) * _bell_env(t, 0.35, dur) * 0.10
-    hiss = _highpass(_noise(len(t), rng), 5000) * _bell_env(t, 0.3, dur) * 0.25
-    return _norm(body + air + hiss, 0.8 * level)
+    air = _bandpass(_pink_noise(len(t), rng), lo, hi) * _bell_env(t, 0.36, dur)
+    edge = _sine(_sweep(420, 180, t, 0.6), t) * _bell_env(t, 0.28, dur) * 0.14
+    return _master(air + edge, peak=0.46 * level, lp_hz=2800.0, reverb_wet=0.10)
 
 
 def _snd_white_hit(rng) -> np.ndarray:
-    t = _time(0.26)
-    thud = _sine(_sweep(190, 52, t, 0.45), t) * _exp_env(t, 0.07)
-    slash = _bandpass(_noise(len(t), rng), 1800, 9000) * _exp_env(t, 0.035, 0.0003)
-    snap = _bandpass(_noise(len(t), rng), 300, 1200) * _exp_env(t, 0.06)
-    return _norm(thud * 1.0 + slash * 0.8 + snap * 0.4, 0.9)
+    """Tactile muffled drum thump + crisp short cloth/wood slap."""
+    t = _time(0.20)
+    body = _sine(_sweep(165, 58, t, 0.45), t) * _exp_env(t, 0.055, 0.002)
+    slap = _bandpass(_pink_noise(len(t), rng), 480, 2400) * _exp_env(t, 0.028, 0.001)
+    tone = _bell(t, 520.0, ((1.0, 0.32, 0.05), (2.0, 0.12, 0.03)), max_hz=2600.0)
+    return _master(body * 1.15 + slap * 0.65 + tone * 0.35, peak=0.62, lp_hz=3000.0, reverb_wet=0.12)
 
 
 def _snd_clash(rng) -> np.ndarray:
-    t = _time(1.0)
-    tr_t = t[: int(SAMPLE_RATE * 0.05)]
-    transient = _highpass(_noise(len(tr_t), rng), 2500) * _exp_env(tr_t, 0.012, 0.0002)
-    ring = _bell(t, 1320.0, _METAL) + 0.55 * _bell(t, 2090.0, _METAL)
-    fm = _sine(1760 + 420 * _sine(2.4 * 1760, t) * _exp_env(t, 0.09, 0.0), t) * _exp_env(t, 0.3, 0.0005)
-    sig = ring * 0.5 + fm * 0.35
-    sig[: len(transient)] += transient * 0.9
-    return _norm(_fade_edges(sig), 0.9)
+    """Warm resonant bronze/steel blade lock (rich fundamental, zero whine)."""
+    t = _time(0.68)
+    hit = _bandpass(_pink_noise(len(t), rng), 900, 3600) * _exp_env(t, 0.018, 0.001)
+    ring = _bell(t, 784.0, _WARM_STEEL, max_hz=3800.0) + 0.42 * _bell(t, 1174.66, _WARM_STEEL, max_hz=4200.0)
+    sub = _sine(_sweep(180, 72, t, 0.45), t) * _exp_env(t, 0.06, 0.002)
+    return _master(ring * 0.62 + hit * 0.65 + sub * 0.55, peak=0.60, lp_hz=4000.0, reverb_wet=0.20)
 
 
 def _snd_charge_start(rng) -> np.ndarray:
-    t = _time(0.55)
-    trem = 0.75 + 0.25 * _sine(9.0, t)
-    hum = (_sine(98.0, t) + 0.5 * _sine(147.0, t) + 0.25 * _sine(196.0, t)) * trem
-    wind = _bandpass(_noise(len(t), rng), 200, 700) * 0.18
-    env = _bell_env(t, 0.55, 0.55)
-    return _norm(_fade_edges((hum + wind) * env), 0.55)
+    """Warm breathing resonance Hum (low D4-A4 fifth, silky swell)."""
+    t = _time(0.46)
+    hum = (_sine(146.83, t) + 0.45 * _sine(220.0, t) + 0.18 * _sine(293.66, t)) * _bell_env(t, 0.5, 0.46)
+    breeze = _bandpass(_pink_noise(len(t), rng), 260, 1100) * _bell_env(t, 0.45, 0.46) * 0.18
+    return _master(hum + breeze, peak=0.40, lp_hz=1800.0, reverb_wet=0.16)
 
 
-def _snd_chime_single(f=1568.0, dur=0.7) -> np.ndarray:
+def _snd_chime_single(f=587.33, dur=0.55) -> np.ndarray:
+    """Warm D5 jade chime (pentatonic, never shrill)."""
     t = _time(dur)
-    return _norm(_fade_edges(_bell(t, f, _JADE)), 0.85)
+    return _master(_bell(t, f, _WARM_JADE, max_hz=3400.0), peak=0.48, lp_hz=3600.0, reverb_wet=0.22)
 
 
 def _snd_chime_double() -> np.ndarray:
-    a = _snd_chime_single(1760.0, 0.55)
-    b = _snd_chime_single(2349.0, 0.75)
-    return _norm(_pad((a, 0.85, 0.0), (b, 1.0, 0.13)), 0.9)
+    """Warm D5 -> A5 jade double chime for full Tier 2 focus."""
+    a = _bell(_time(0.48), 587.33, _WARM_JADE, max_hz=3400.0)
+    b = _bell(_time(0.62), 880.0, _WARM_JADE, max_hz=3800.0)
+    return _master(_pad((a, 0.72, 0.0), (b, 0.92, 0.095)), peak=0.54, lp_hz=3800.0, reverb_wet=0.24)
 
 
 def _snd_blue_release(rng, heavy=False) -> np.ndarray:
-    dur = 0.75 if heavy else 0.6
+    """Deep sweeping sword-qi wave + warm taiko punch (no buzzing saw/zap!)."""
+    dur = 0.56 if heavy else 0.46
     t = _time(dur)
-    sweep = _bandpass(_noise(len(t), rng), 600, 9000) * _bell_env(t, 0.2, dur) * 0.9
-    saw_f = _sweep(210, 55, t, 0.5)
-    saw = np.tanh(3.0 * _sine(saw_f, t)) * _exp_env(t, 0.22, 0.001)
-    sub = _sine(_sweep(95, 38, t, 0.4), t) * _exp_env(t, 0.2, 0.001) * (1.4 if heavy else 1.0)
-    crackle_mask = (rng.uniform(0, 1, len(t)) > 0.9965).astype(np.float64)
-    crackle = _highpass(np.convolve(crackle_mask * rng.uniform(-1, 1, len(t)), np.hanning(7), "same"), 2000)
-    crackle *= _exp_env(t, 0.25, 0.0) * 6.0
-    zap = _sine(_sweep(3200, 400, t, 0.35), t) * _exp_env(t, 0.1, 0.0005) * 0.35
-    return _norm(_fade_edges(sweep + saw * 0.6 + sub * 0.8 + crackle * 0.5 + zap), 0.92)
+    whoosh = _bandpass(_pink_noise(len(t), rng), 280, 2600) * _bell_env(t, 0.22, dur) * 0.85
+    sub = _sine(_sweep(112 if not heavy else 96, 44, t, 0.42), t) * _exp_env(t, 0.18 if heavy else 0.14, 0.003)
+    blade = _bell(t, 440.0 if heavy else 523.25, _WARM_STEEL, max_hz=2800.0) * 0.42
+    return _master(whoosh + sub * (1.25 if heavy else 0.95) + blade, peak=0.68 if heavy else 0.60, lp_hz=3100.0, reverb_wet=0.18)
 
 
 def _snd_parry_start(rng) -> np.ndarray:
-    t = _time(0.2)
-    scrape = _highpass(_noise(len(t), rng), 3200) * _bell_env(t, 0.3, 0.2) * 0.6
-    tick = _bell(t, 2480.0, ((1.0, 1.0, 0.07), (2.76, 0.5, 0.05), (5.4, 0.3, 0.03)))
-    return _norm(_fade_edges(scrape + tick * 0.7), 0.7)
+    """Subtle taut sword guard snap (woody metallic clack)."""
+    t = _time(0.14)
+    clack = _bandpass(_pink_noise(len(t), rng), 700, 2800) * _exp_env(t, 0.015, 0.001)
+    ping = _bell(t, 659.25, ((1.0, 0.6, 0.055), (2.0, 0.22, 0.03)), max_hz=2800.0)
+    return _master(clack * 0.65 + ping * 0.60, peak=0.44, lp_hz=3000.0, reverb_wet=0.10)
 
 
 def _snd_parry_success(rng) -> np.ndarray:
-    t = _time(1.2)
+    """Iconic crisp, heroic bronze bell ring + deep taiko thump (warm & deeply satisfying!)."""
+    t = _time(0.95)
     ring = (
-        _bell(t, 2637.0, ((1.0, 1.0, 0.9), (2.01, 0.5, 0.6), (3.99, 0.3, 0.35)))
-        + 0.7 * _bell(t, 3520.0, ((1.0, 1.0, 0.75), (2.4, 0.4, 0.4)))
-        + 0.45 * _bell(t, 5274.0, ((1.0, 1.0, 0.5),))
-        + 0.4 * _bell(t, 1318.0, _METAL)
+        _bell(t, 880.0, ((1.0, 0.95, 0.65), (2.0, 0.42, 0.36), (3.0, 0.18, 0.20)), max_hz=3600.0)
+        + 0.48 * _bell(t, 1318.5, ((1.0, 0.72, 0.48), (2.0, 0.24, 0.22)), max_hz=3800.0)
     )
-    ring *= 0.35
-    tt = t[: int(SAMPLE_RATE * 0.06)]
-    crack = _highpass(_noise(len(tt), rng), 1800) * _exp_env(tt, 0.014, 0.0002)
-    thump_t = t[: int(SAMPLE_RATE * 0.35)]
-    thump = _sine(_sweep(150, 48, thump_t, 0.4), thump_t) * _exp_env(thump_t, 0.09, 0.001)
-    sig = ring.copy()
-    sig[: len(crack)] += crack * 1.0
-    sig[: len(thump)] += thump * 1.3
-    return _norm(_fade_edges(sig), 0.95)
+    thump = _sine(_sweep(145, 48, t, 0.38), t) * _exp_env(t, 0.11, 0.002) * 1.15
+    strike = _bandpass(_pink_noise(len(t), rng), 800, 3200) * _exp_env(t, 0.018, 0.0005) * 0.85
+    return _master(ring * 0.56 + thump + strike, peak=0.72, lp_hz=3900.0, reverb_wet=0.22)
 
 
 def _snd_execution(rng) -> np.ndarray:
-    t = _time(1.7)
-    gong = _bell(t, 118.0, _GONG) * 0.6
-    boom_t = t[: int(SAMPLE_RATE * 0.6)]
-    boom = _sine(_sweep(80, 32, boom_t, 0.5), boom_t) * _exp_env(boom_t, 0.28, 0.002) * 1.4
-    cut_t = t[: int(SAMPLE_RATE * 0.22)]
-    cut = _bandpass(_noise(len(cut_t), rng), 1200, 10000) * _bell_env(cut_t, 0.25, 0.22)
-    cut2 = _bandpass(_noise(len(cut_t), rng), 1500, 11000) * _bell_env(cut_t, 0.25, 0.22)
-    sig = gong.copy()
-    sig[: len(boom)] += boom
-    sig[: len(cut)] += cut * 0.8
-    off = int(SAMPLE_RATE * 0.12)
-    sig[off : off + len(cut2)] += cut2 * 0.8
-    return _norm(_fade_edges(sig), 0.95)
+    """Dramatic low bronze gong + twin silk-blade cuts."""
+    t = _time(1.25)
+    gong = _bell(t, 130.81, _WARM_GONG, max_hz=2600.0) * 0.72
+    boom = _sine(_sweep(84, 34, t, 0.45), t) * _exp_env(t, 0.28, 0.003) * 1.1
+    cut = _bandpass(_pink_noise(len(t), rng), 460, 2600) * _bell_env(t, 0.12, 0.28) * 0.55
+    cut2 = _pad((np.zeros(int(SAMPLE_RATE * 0.09)), 0.0, 0.0), (cut[: int(SAMPLE_RATE * 0.35)], 0.75, 0.09))
+    return _master(_pad((gong + boom, 1.0, 0.0), (cut, 0.8, 0.0), (cut2, 0.7, 0.0)), peak=0.74, lp_hz=3200.0, reverb_wet=0.24)
 
 
 def _snd_dodge(rng) -> np.ndarray:
-    t = _time(0.3)
-    base = _bandpass(_noise(len(t), rng), 500, 3200) * _bell_env(t, 0.45, 0.3)
-    air = _highpass(_noise(len(t), rng), 4500) * _bell_env(t, 0.4, 0.3) * 0.15
-    return _norm(_fade_edges(base + air), 0.6)
+    """Soft rushing silk cloth flutter."""
+    t = _time(0.22)
+    cloth = _bandpass(_pink_noise(len(t), rng), 300, 1750) * _bell_env(t, 0.40, 0.22)
+    return _master(cloth, peak=0.38, lp_hz=2200.0, reverb_wet=0.10)
 
 
 def _snd_grapple_launch(rng) -> np.ndarray:
-    t = _time(0.42)
-    rate = _sweep(28.0, 110.0, t, 1.0)
-    phase = np.cumsum(rate) / SAMPLE_RATE
-    clicks = (np.diff(np.floor(phase), prepend=0.0) > 0).astype(np.float64)
-    ratchet = _bandpass(np.convolve(clicks, np.hanning(24), "same"), 1500, 9000)
-    ratchet = _norm(ratchet, 1.0) * np.linspace(0.4, 1.0, len(t))
-    zip_t = _sine(_sweep(500, 2600, t, 0.7), t) * _bell_env(t, 0.7, 0.42) * 0.25
-    air = _bandpass(_noise(len(t), rng), 1500, 7000) * _bell_env(t, 0.6, 0.42) * 0.3
-    return _norm(_fade_edges(ratchet * 0.8 + zip_t + air), 0.8)
+    """Taut silk cord whistle + crisp light mechanical click (no shrill zip!)."""
+    t = _time(0.30)
+    cord = _bandpass(_pink_noise(len(t), rng), 520, 2600) * _bell_env(t, 0.35, 0.30)
+    tone = _sine(_sweep(360, 720, t, 0.65), t) * _bell_env(t, 0.38, 0.30) * 0.18
+    click = _bell(t, 640.0, ((1.0, 0.7, 0.025),), max_hz=2200.0) * 0.45
+    return _master(cord * 0.85 + tone + click, peak=0.46, lp_hz=3000.0, reverb_wet=0.12)
 
 
 def _snd_grapple_enemy(rng) -> np.ndarray:
-    t = _time(0.5)
-    clink = _bell(t, 1900.0, ((1.0, 1.0, 0.12), (2.76, 0.6, 0.07), (5.4, 0.3, 0.04)))
-    thud = _sine(_sweep(130, 55, t, 0.5), t) * _exp_env(t, 0.08, 0.001)
-    snap = _highpass(_noise(len(t), rng), 3000) * _exp_env(t, 0.02, 0.0002)
-    return _norm(_fade_edges(clink * 0.6 + thud * 0.9 + snap * 0.5), 0.88)
+    t = _time(0.34)
+    clink = _bell(t, 698.46, ((1.0, 0.8, 0.12), (2.0, 0.32, 0.06)), max_hz=2800.0)
+    thud = _sine(_sweep(130, 56, t, 0.45), t) * _exp_env(t, 0.07, 0.002)
+    return _master(clink * 0.55 + thud * 0.95, peak=0.58, lp_hz=3000.0, reverb_wet=0.14)
 
 
 def _snd_grapple_pillar(rng) -> np.ndarray:
-    t = _time(0.5)
-    stone = _bandpass(_noise(len(t), rng), 800, 4200) * _exp_env(t, 0.03, 0.0003)
-    clink = _bell(t, 2800.0, ((1.0, 1.0, 0.22), (2.3, 0.45, 0.12), (4.1, 0.3, 0.06)))
-    thud = _sine(_sweep(110, 50, t, 0.5), t) * _exp_env(t, 0.07, 0.001)
-    return _norm(_fade_edges(stone * 0.7 + clink * 0.55 + thud * 0.7), 0.85)
+    t = _time(0.30)
+    stone = _bandpass(_pink_noise(len(t), rng), 320, 1800) * _exp_env(t, 0.035, 0.001)
+    hook = _bell(t, 880.0, ((1.0, 0.75, 0.12), (1.98, 0.28, 0.06)), max_hz=3200.0)
+    return _master(stone * 0.75 + hook * 0.55, peak=0.52, lp_hz=3200.0, reverb_wet=0.14)
 
 
 def _snd_break_f(rng) -> np.ndarray:
-    t = _time(0.8)
-    burst = _lowpass(_noise(len(t), rng), 4000) * _exp_env(t, 0.18, 0.001)
-    burst2 = _highpass(_noise(len(t), rng), 3000) * _exp_env(t, 0.07, 0.0005)
-    boom = _sine(_sweep(120, 36, t, 0.4), t) * _exp_env(t, 0.25, 0.001) * 1.3
-    ring_t = _sine(_sweep(1200, 2400, t, 0.3), t) * _exp_env(t, 0.12, 0.0005) * 0.25
-    return _norm(_fade_edges(burst * 0.8 + burst2 * 0.5 + boom + ring_t), 0.95)
+    t = _time(0.55)
+    boom = _sine(_sweep(120, 38, t, 0.42), t) * _exp_env(t, 0.20, 0.003) * 1.15
+    gust = _bandpass(_pink_noise(len(t), rng), 260, 2200) * _exp_env(t, 0.14, 0.002) * 0.85
+    chime = _bell(t, 392.0, _WARM_STEEL, max_hz=2600.0) * 0.32
+    return _master(boom + gust + chime, peak=0.68, lp_hz=2800.0, reverb_wet=0.20)
 
 
 def _snd_ultimate(rng) -> np.ndarray:
-    t = _time(2.0)
-    roar = _bandpass(_noise(len(t), rng), 120, 2400) * _bell_env(t, 0.25, 2.0) * 0.8
-    growl = np.tanh(2.5 * _sine(_sweep(48, 96, t, 0.5), t)) * _bell_env(t, 0.3, 2.0) * 0.7
-    gong = _bell(t, 156.0, _GONG) * 0.7
-    shimmer = _bell(t, 1046.0, _JADE) * 0.12
-    flame = _highpass(_noise(len(t), rng), 3500) * _bell_env(t, 0.2, 2.0) * 0.18
-    return _norm(_fade_edges(roar + growl + gong + shimmer + flame), 0.95)
+    """Deep ceremonial temple drum + warm bronze gong + soft rushing wind."""
+    t = _time(1.55)
+    gong = _bell(t, 146.83, _WARM_GONG, max_hz=2800.0) * 0.75
+    drum = _sine(_sweep(86, 36, t, 0.45), t) * _exp_env(t, 0.32, 0.004) * 1.05
+    wind = _bandpass(_pink_noise(len(t), rng), 180, 1450) * _bell_env(t, 0.26, 1.55) * 0.48
+    halo = _bell(t, 587.33, _WARM_JADE, max_hz=3000.0) * 0.22
+    return _master(gong + drum + wind + halo, peak=0.72, lp_hz=3200.0, reverb_wet=0.26)
 
 
-def _snd_gong(dur=2.0, fc=175.0, double=False) -> np.ndarray:
+def _snd_gong(dur=1.6, fc=146.83, double=False) -> np.ndarray:
     t = _time(dur)
-    swell = 1.0 - np.exp(-t / 0.03)
-    detune = _bell(t, fc, _GONG) + 0.5 * _bell(t, fc * 1.012, _GONG)
-    low = _sine(fc / 2, t) * _exp_env(t, 0.9, 0.002) * 0.4
-    sig = (detune * swell + low) * 0.5
+    sig = _bell(t, fc, _WARM_GONG, max_hz=2600.0) + 0.35 * _bell(t, fc * 1.006, _WARM_GONG, max_hz=2400.0)
     if double:
-        sig = _pad((sig, 1.0, 0.0), (sig * 0.85, 1.0, 0.55))
-    return _norm(_fade_edges(sig, 8.0), 0.9)
+        sig = _pad((sig, 0.9, 0.0), (sig * 0.78, 1.0, 0.48))
+    return _master(sig, peak=0.62, lp_hz=2800.0, reverb_wet=0.28)
 
 
 def _snd_armor(rng) -> np.ndarray:
-    t = _time(0.3)
-    clink = _bell(t, 1150.0, ((1.0, 1.0, 0.1), (2.76, 0.5, 0.06), (5.4, 0.3, 0.04)))
-    thud = _sine(_sweep(120, 60, t, 0.5), t) * _exp_env(t, 0.06, 0.001)
-    return _norm(_fade_edges(clink * 0.6 + thud * 0.9), 0.75)
+    t = _time(0.22)
+    thud = _sine(_sweep(130, 62, t, 0.45), t) * _exp_env(t, 0.055, 0.002)
+    wood = _bell(t, 587.33, ((1.0, 0.65, 0.06), (2.0, 0.20, 0.03)), max_hz=2600.0)
+    return _master(thud * 0.95 + wood * 0.50, peak=0.52, lp_hz=2600.0, reverb_wet=0.12)
 
 
 def _snd_whiff(rng) -> np.ndarray:
-    t = _time(0.22)
-    sig = _bandpass(_noise(len(t), rng), 400, 1800) * _bell_env(t, 0.35, 0.22)
-    sig += _sine(_sweep(320, 180, t), t) * _exp_env(t, 0.08) * 0.3
-    return _norm(_fade_edges(sig), 0.4)
+    t = _time(0.18)
+    sig = _bandpass(_pink_noise(len(t), rng), 260, 1200) * _bell_env(t, 0.35, 0.18)
+    return _master(sig, peak=0.36, lp_hz=1600.0, reverb_wet=0.08)
 
 
 def _snd_bait(rng) -> np.ndarray:
-    a = _snd_chime_single(1397.0, 0.35)
-    b = _snd_chime_single(1865.0, 0.45)
-    c = _snd_chime_single(2794.0, 0.6)
-    return _norm(_pad((a, 0.7, 0.0), (b, 0.85, 0.09), (c, 1.0, 0.18)), 0.85)
+    """Pleasant rising pentatonic triad (E5-G#5-B5 -> warm D5-F#5-A5)."""
+    a = _bell(_time(0.32), 587.33, _WARM_JADE, max_hz=3000.0)
+    b = _bell(_time(0.36), 739.99, _WARM_JADE, max_hz=3200.0)
+    c = _bell(_time(0.48), 880.00, _WARM_JADE, max_hz=3400.0)
+    return _master(_pad((a, 0.65, 0.0), (b, 0.78, 0.075), (c, 0.92, 0.15)), peak=0.54, lp_hz=3600.0, reverb_wet=0.22)
 
 
 def _snd_chain_slack(rng) -> np.ndarray:
-    t = _time(0.3)
-    clicks = (rng.uniform(0, 1, len(t)) > 0.994).astype(np.float64)
-    sig = _bandpass(np.convolve(clicks, np.hanning(18), "same"), 1200, 7000) * _exp_env(t, 0.12, 0.0)
-    return _norm(_fade_edges(sig), 0.45)
+    t = _time(0.20)
+    sig = _bandpass(_pink_noise(len(t), rng), 600, 2200) * _exp_env(t, 0.06, 0.002)
+    return _master(sig, peak=0.40, lp_hz=2400.0, reverb_wet=0.10)
 
 
-# ---------------------------------------------------------------------------
-# v2.0 sounds: healing, multi-floor, soul bloom, aegis shatter, UI
-# ---------------------------------------------------------------------------
 def _snd_heal_start(rng) -> np.ndarray:
-    """Gentle jade wind chime: three soft rising bell taps with airy shimmer."""
-    notes = ((1568.0, 0.0, 0.8), (1976.0, 0.11, 0.85), (2349.0, 0.22, 1.0))
-    layers = []
-    for f, st, g in notes:
-        t = _time(0.9)
-        layers.append((_bell(t, f, _JADE) * _exp_env(t, 0.5, 0.0), g * 0.9, st))
-    t = _time(0.9)
-    air = _bandpass(_noise(len(t), rng), 3000, 8000) * _bell_env(t, 0.3, 0.9) * 0.07
-    layers.append((air, 1.0, 0.0))
-    return _norm(_fade_edges(_pad(*layers)), 0.7)
+    """Soft gentle jade chime (G4-A4-D5)."""
+    a = _bell(_time(0.45), 392.00, _WARM_JADE, max_hz=2400.0)
+    b = _bell(_time(0.50), 440.00, _WARM_JADE, max_hz=2600.0)
+    c = _bell(_time(0.60), 587.33, _WARM_JADE, max_hz=2800.0)
+    return _master(_pad((a, 0.62, 0.0), (b, 0.68, 0.09), (c, 0.78, 0.18)), peak=0.44, lp_hz=3000.0, reverb_wet=0.22)
 
 
 def _snd_heal_complete(rng) -> np.ndarray:
-    """Warm restorative major chord (C-E-G-C) with a soft pad swell."""
+    """Warm restorative D major pentatonic swell."""
     layers = []
-    for f, st, g in ((523.25, 0.0, 1.0), (659.25, 0.07, 0.9), (783.99, 0.14, 0.85), (1046.5, 0.21, 0.7)):
-        t = _time(1.5)
-        tone = (_sine(f, t) + 0.35 * _sine(f * 2.0, t) + 0.12 * _sine(f * 3.0, t)) * _exp_env(t, 0.75, 0.01)
-        layers.append((tone, g * 0.5, st))
-    t = _time(1.5)
-    glint = _bell(t, 2093.0, _JADE) * 0.2
-    layers.append((glint, 1.0, 0.25))
-    return _norm(_fade_edges(_pad(*layers), 6.0), 0.85)
+    for f, st, g in ((293.66, 0.0, 0.85), (369.99, 0.06, 0.72), (440.0, 0.12, 0.68), (587.33, 0.18, 0.60)):
+        t = _time(1.1)
+        tone = (_sine(f, t) + 0.20 * _sine(f * 2.0, t)) * _exp_env(t, 0.55, 0.025)
+        layers.append((tone, g, st))
+    return _master(_pad(*layers), peak=0.52, lp_hz=2600.0, reverb_wet=0.28)
 
 
 def _snd_heal_interrupted(rng) -> np.ndarray:
-    """Glass crack: sharp high-passed transient, falling shard ring, tiny tinkles."""
-    t = _time(0.55)
-    crack = _highpass(_noise(len(t), rng), 3500) * _exp_env(t, 0.018, 0.0001)
-    ring = _bell(t, 3150.0, ((1.0, 1.0, 0.18), (2.3, 0.5, 0.1), (4.7, 0.3, 0.06))) * 0.5
-    drop = _sine(_sweep(2200, 700, t, 0.5), t) * _exp_env(t, 0.06, 0.0003) * 0.3
-    tinkle = np.zeros(len(t))
-    for k in range(4):
-        off = int(SAMPLE_RATE * (0.05 + 0.06 * k + 0.01 * rng.uniform()))
-        n = int(SAMPLE_RATE * 0.12)
-        tt = np.arange(n) / SAMPLE_RATE
-        tinkle[off : off + n] += _sine(rng.uniform(3500, 6500), tt)[: len(tinkle) - off] * _exp_env(tt, 0.03, 0.0002)[: len(tinkle) - off] * 0.25
-    return _norm(_fade_edges(crack * 0.9 + ring + drop + tinkle), 0.85)
+    """Short low woody thud + muted descending tone (no piercing glass screech)."""
+    t = _time(0.28)
+    wood = _sine(_sweep(420, 210, t, 0.55), t) * _exp_env(t, 0.06, 0.002)
+    slap = _bandpass(_pink_noise(len(t), rng), 450, 1900) * _exp_env(t, 0.025, 0.001)
+    return _master(wood * 0.8 + slap * 0.55, peak=0.46, lp_hz=2400.0, reverb_wet=0.10)
 
 
 def _snd_floor_change(rng) -> np.ndarray:
-    """Wooden staircase footsteps followed by a soft sliding-door whoosh."""
+    """Soft wooden footsteps + gentle sliding shoji screen."""
     layers = []
-    for k in range(4):
-        t = _time(0.16)
-        thump = _sine(_sweep(170 - k * 6, 90, t, 0.5), t) * _exp_env(t, 0.04, 0.0008)
-        knock = _bandpass(_noise(len(t), rng), 500, 2400) * _exp_env(t, 0.02, 0.0003) * 0.6
-        layers.append((thump + knock, 0.8 - 0.05 * k, 0.12 * k))
-    t = _time(0.4)
-    slide = _bandpass(_noise(len(t), rng), 300, 1800) * _bell_env(t, 0.5, 0.4) * 0.5
-    layers.append((slide, 0.6, 0.48))
-    return _norm(_fade_edges(_pad(*layers)), 0.7)
+    for k in range(3):
+        t = _time(0.14)
+        step = _sine(_sweep(130 - k * 6, 72, t, 0.5), t) * _exp_env(t, 0.032, 0.002)
+        knock = _bandpass(_pink_noise(len(t), rng), 300, 1300) * _exp_env(t, 0.018, 0.001) * 0.55
+        layers.append((step + knock, 0.72 - 0.06 * k, 0.11 * k))
+    t = _time(0.32)
+    slide = _bandpass(_pink_noise(len(t), rng), 260, 1200) * _bell_env(t, 0.5, 0.32) * 0.45
+    layers.append((slide, 0.65, 0.34))
+    return _master(_pad(*layers), peak=0.48, lp_hz=2000.0, reverb_wet=0.16)
 
 
 def _snd_bloom_pickup(rng) -> np.ndarray:
-    """Bright lotus chime: ascending pentatonic sparkle."""
+    """Sparkling soft pentatonic pickup chime (E5-G5-B5-D6)."""
     layers = []
-    for k, f in enumerate((1318.5, 1760.0, 2093.0, 2637.0)):
-        t = _time(0.9)
-        layers.append((_bell(t, f, _JADE) * _exp_env(t, 0.55, 0.0), 0.9 - 0.08 * k, 0.07 * k))
-    return _norm(_fade_edges(_pad(*layers)), 0.85)
+    for k, f in enumerate((523.25, 659.25, 783.99, 1046.5)):
+        layers.append((_bell(_time(0.62), f, _WARM_JADE, max_hz=3600.0), 0.78 - 0.06 * k, 0.055 * k))
+    return _master(_pad(*layers), peak=0.50, lp_hz=3800.0, reverb_wet=0.22)
 
 
 def _snd_aegis_broken(rng) -> np.ndarray:
-    """Massive crystal-bronze shatter boom: sub boom + bronze gong + cascading glass shards."""
-    t = _time(2.2)
-    boom_t = t[: int(SAMPLE_RATE * 0.9)]
-    boom = _sine(_sweep(95, 28, boom_t, 0.45), boom_t) * _exp_env(boom_t, 0.32, 0.002) * 1.6
-    gong = _bell(t, 92.0, _GONG) * 0.7
-    crash_t = t[: int(SAMPLE_RATE * 0.5)]
-    crash = _bandpass(_noise(len(crash_t), rng), 800, 9000) * _exp_env(crash_t, 0.15, 0.0005) * 1.0
-    sig = gong.copy()
-    sig[: len(boom)] += boom
-    sig[: len(crash)] += crash
-    for k in range(14):
-        off = int(SAMPLE_RATE * (0.02 + 0.045 * k + 0.02 * rng.uniform()))
-        n = int(SAMPLE_RATE * 0.35)
-        tt = np.arange(n) / SAMPLE_RATE
-        shard = _bell(tt, rng.uniform(2600, 7800), ((1.0, 1.0, 0.12), (2.4, 0.4, 0.07)))
-        end = min(len(sig), off + n)
-        sig[off:end] += shard[: end - off] * (0.45 * (1.0 - k / 18.0))
-    return _norm(_fade_edges(sig, 5.0), 1.0)
+    """Weighty deep bronze shatter boom (warm, cinematic, zero glass-screech!)."""
+    t = _time(1.35)
+    boom = _sine(_sweep(96, 30, t, 0.45), t) * _exp_env(t, 0.30, 0.003) * 1.4
+    gong = _bell(t, 110.0, _WARM_GONG, max_hz=2400.0) * 0.72
+    crash = _bandpass(_pink_noise(len(t), rng), 320, 2400) * _exp_env(t, 0.16, 0.002) * 0.65
+    spark = _pad(
+        (_bell(_time(0.55), 880.0, _WARM_JADE, max_hz=3200.0), 0.32, 0.04),
+        (_bell(_time(0.55), 1174.66, _WARM_JADE, max_hz=3400.0), 0.28, 0.10),
+    )
+    return _master(_pad((boom + gong + crash, 1.0, 0.0), (spark, 0.7, 0.0)), peak=0.72, lp_hz=3200.0, reverb_wet=0.26)
 
 
 def _snd_shrine_pickup(rng) -> np.ndarray:
-    """Resonant sword-spirit chime: shimmering fifth chord + steel blade ring."""
     layers = []
-    for k, f in enumerate((880.0, 1318.5, 1760.0, 2637.0)):
-        t = _time(0.95)
-        layers.append((_bell(t, f, _METAL) * _exp_env(t, 0.48, 0.001), 0.72 - 0.08 * k, 0.05 * k))
-    air = _bandpass(_noise(int(SAMPLE_RATE * 0.6), rng), 2000, 7500) * _bell_env(_time(0.6), 0.25, 0.6) * 0.14
-    layers.append((air, 1.0, 0.0))
-    return _norm(_fade_edges(_pad(*layers)), 0.85)
+    for k, f in enumerate((440.0, 659.25, 880.0)):
+        layers.append((_bell(_time(0.80), f, _WARM_JADE, max_hz=3200.0), 0.78 - 0.08 * k, 0.06 * k))
+    return _master(_pad(*layers), peak=0.52, lp_hz=3400.0, reverb_wet=0.24)
 
 
 def _snd_chuangbu(rng) -> np.ndarray:
-    """Fist-blade Chuangbu burst dash: tight snappy air whip + metallic knuckle clack."""
-    t = _time(0.24)
-    whoosh = _bandpass(_noise(len(t), rng), 900, 5200) * _exp_env(t, 0.06, 0.0005)
-    snap = _sine(_sweep(1600, 520, t, 0.5), t) * _exp_env(t, 0.025, 0.0002) * 0.45
-    return _norm(_fade_edges(whoosh * 0.9 + snap), 0.78)
+    t = _time(0.18)
+    whoosh = _bandpass(_pink_noise(len(t), rng), 420, 2200) * _exp_env(t, 0.045, 0.001)
+    snap = _sine(_sweep(540, 220, t, 0.5), t) * _exp_env(t, 0.022, 0.001) * 0.38
+    return _master(whoosh * 0.85 + snap, peak=0.46, lp_hz=2600.0, reverb_wet=0.10)
 
 
 def _snd_fireball_hit(rng) -> np.ndarray:
-    """Roaring fireball impact: deep sub boom + blazing crackle."""
-    t = _time(0.55)
-    boom = _sine(_sweep(130, 34, t, 0.45), t) * _exp_env(t, 0.22, 0.001) * 1.4
-    roar = _lowpass(_noise(len(t), rng), 1800) * _exp_env(t, 0.16, 0.002) * 0.9
-    crackle = _highpass(_noise(len(t), rng), 2800) * _exp_env(t, 0.08, 0.0005) * 0.45
-    return _norm(_fade_edges(boom + roar + crackle), 0.92)
+    t = _time(0.48)
+    boom = _sine(_sweep(125, 36, t, 0.45), t) * _exp_env(t, 0.20, 0.003) * 1.25
+    roar = _bandpass(_pink_noise(len(t), rng), 180, 1450) * _exp_env(t, 0.16, 0.003) * 0.85
+    return _master(boom + roar, peak=0.68, lp_hz=2200.0, reverb_wet=0.20)
 
 
 def _snd_ice_shatter(rng) -> np.ndarray:
-    """Crisp crystalline ice burst."""
-    t = _time(0.48)
-    crack = _highpass(_noise(len(t), rng), 3200) * _exp_env(t, 0.04, 0.0003) * 0.9
-    chime = _bell(t, 2480.0, ((1.0, 0.9, 0.24), (1.76, 0.6, 0.16), (3.1, 0.35, 0.10)))
-    return _norm(_fade_edges(crack + chime * 0.65), 0.85)
+    t = _time(0.42)
+    chime = (
+        _bell(t, 1046.5, ((1.0, 0.75, 0.22), (1.5, 0.38, 0.14)), max_hz=3400.0)
+        + 0.45 * _bell(t, 1396.9, ((1.0, 0.6, 0.18),), max_hz=3400.0)
+    )
+    crisp = _bandpass(_pink_noise(len(t), rng), 1200, 3400) * _exp_env(t, 0.032, 0.001) * 0.50
+    return _master(chime * 0.70 + crisp, peak=0.52, lp_hz=3600.0, reverb_wet=0.20)
 
 
 def _snd_tether_lock(rng) -> np.ndarray:
-    """Eerie crimson serpent-eye lock drone."""
-    t = _time(0.65)
-    tone = (_sine(_sweep(220, 440, t, 0.6), t) + 0.4 * _sine(_sweep(330, 660, t, 0.6), t)) * _bell_env(t, 0.35, 0.65)
-    hiss = _bandpass(_noise(len(t), rng), 1400, 4200) * _bell_env(t, 0.3, 0.65) * 0.22
-    return _norm(_fade_edges(tone * 0.8 + hiss), 0.78)
+    t = _time(0.48)
+    tone = (_sine(_sweep(196, 293.66, t, 0.55), t) + 0.3 * _sine(_sweep(293.66, 440, t, 0.55), t)) * _bell_env(t, 0.38, 0.48)
+    return _master(tone, peak=0.46, lp_hz=1800.0, reverb_wet=0.20)
 
 
 def _snd_ui_click(rng) -> np.ndarray:
-    """Crisp woodblock click."""
-    t = _time(0.12)
-    wood = _sine(_sweep(950, 620, t, 0.4), t) * _exp_env(t, 0.022, 0.0002)
-    body = _sine(430.0, t) * _exp_env(t, 0.03, 0.0003) * 0.5
-    tick = _bandpass(_noise(len(t), rng), 1800, 6000) * _exp_env(t, 0.006, 0.0001) * 0.6
-    return _norm(_fade_edges(wood + body + tick, 1.0), 0.7)
+    """Warm crisp bamboo woodblock tap."""
+    t = _time(0.085)
+    wood = _sine(_sweep(640, 420, t, 0.45), t) * _exp_env(t, 0.016, 0.001)
+    body = _sine(320.0, t) * _exp_env(t, 0.022, 0.001) * 0.45
+    return _master(wood + body, peak=0.40, lp_hz=1800.0, reverb_wet=0.06)
 
 
-# name -> (builder, gain)
 def _recipes() -> Dict[str, Tuple[Callable[[np.random.Generator], np.ndarray], float]]:
     return {
-        "white_swing": (lambda r: _snd_whoosh(r), 0.75),
-        "white_hit": (_snd_white_hit, 0.95),
-        "clash": (_snd_clash, 0.9),
-        "charge_start": (_snd_charge_start, 0.55),
-        "chime1": (lambda r: _snd_chime_single(), 0.8),
-        "chime2": (lambda r: _snd_chime_double(), 0.85),
-        "blue_release": (lambda r: _snd_blue_release(r, False), 0.95),
-        "blue_hit": (lambda r: _snd_blue_release(r, True), 1.0),
-        "armor": (_snd_armor, 0.8),
-        "parry_start": (_snd_parry_start, 0.65),
-        "parry_success": (_snd_parry_success, 1.0),
-        "whiff": (_snd_whiff, 0.5),
-        "execution": (_snd_execution, 1.0),
-        "dodge": (_snd_dodge, 0.6),
-        "bait": (_snd_bait, 0.8),
-        "grapple_launch": (_snd_grapple_launch, 0.8),
-        "grapple_enemy": (_snd_grapple_enemy, 0.9),
-        "grapple_pillar": (_snd_grapple_pillar, 0.9),
-        "chain_slack": (_snd_chain_slack, 0.5),
-        "break_f": (_snd_break_f, 1.0),
-        "ultimate": (_snd_ultimate, 1.0),
-        "round_end": (lambda r: _snd_gong(1.8, 175.0), 0.85),
-        "match_end": (lambda r: _snd_gong(2.8, 147.0, double=True), 0.9),
-        "heal_start": (_snd_heal_start, 0.7),
-        "heal_complete": (_snd_heal_complete, 0.85),
-        "heal_interrupted": (_snd_heal_interrupted, 0.8),
-        "floor_change": (_snd_floor_change, 0.7),
-        "bloom_pickup": (_snd_bloom_pickup, 0.85),
-        "aegis_broken": (_snd_aegis_broken, 1.0),
-        "shrine_pickup": (_snd_shrine_pickup, 0.85),
-        "chuangbu": (_snd_chuangbu, 0.82),
-        "fireball_hit": (_snd_fireball_hit, 0.92),
-        "ice_shatter": (_snd_ice_shatter, 0.85),
-        "tether_lock": (_snd_tether_lock, 0.78),
-        "ui_click": (_snd_ui_click, 0.7),
+        "white_swing": (lambda r: _snd_whoosh(r), 0.72),
+        "white_hit": (_snd_white_hit, 0.85),
+        "clash": (_snd_clash, 0.82),
+        "charge_start": (_snd_charge_start, 0.52),
+        "chime1": (lambda r: _snd_chime_single(), 0.68),
+        "chime2": (lambda r: _snd_chime_double(), 0.72),
+        "blue_release": (lambda r: _snd_blue_release(r, False), 0.84),
+        "blue_hit": (lambda r: _snd_blue_release(r, True), 0.90),
+        "armor": (_snd_armor, 0.72),
+        "parry_start": (_snd_parry_start, 0.60),
+        "parry_success": (_snd_parry_success, 0.92),
+        "whiff": (_snd_whiff, 0.46),
+        "execution": (_snd_execution, 0.92),
+        "dodge": (_snd_dodge, 0.55),
+        "bait": (_snd_bait, 0.70),
+        "grapple_launch": (_snd_grapple_launch, 0.68),
+        "grapple_enemy": (_snd_grapple_enemy, 0.78),
+        "grapple_pillar": (_snd_grapple_pillar, 0.74),
+        "chain_slack": (_snd_chain_slack, 0.42),
+        "break_f": (_snd_break_f, 0.86),
+        "ultimate": (_snd_ultimate, 0.90),
+        "round_end": (lambda r: _snd_gong(1.5, 146.83), 0.76),
+        "match_end": (lambda r: _snd_gong(2.2, 130.81, double=True), 0.82),
+        "heal_start": (_snd_heal_start, 0.62),
+        "heal_complete": (_snd_heal_complete, 0.74),
+        "heal_interrupted": (_snd_heal_interrupted, 0.68),
+        "floor_change": (_snd_floor_change, 0.64),
+        "bloom_pickup": (_snd_bloom_pickup, 0.70),
+        "aegis_broken": (_snd_aegis_broken, 0.90),
+        "shrine_pickup": (_snd_shrine_pickup, 0.72),
+        "chuangbu": (_snd_chuangbu, 0.70),
+        "fireball_hit": (_snd_fireball_hit, 0.84),
+        "ice_shatter": (_snd_ice_shatter, 0.72),
+        "tether_lock": (_snd_tether_lock, 0.65),
+        "ui_click": (_snd_ui_click, 0.58),
     }
 
 
@@ -541,23 +526,22 @@ EVENT_TO_SOUND: Dict[EventType, str] = {
 }
 
 
-def _to_stereo_int16(mono: np.ndarray, gain: float, pan: float = 0.0, haas_ms: float = 0.6) -> np.ndarray:
-    """Mono float -> (n, 2) int16 with constant-power pan and a tiny Haas widening."""
+def _to_stereo_int16(mono: np.ndarray, gain: float, pan: float = 0.0, haas_ms: float = 0.45) -> np.ndarray:
     mono = np.clip(mono * gain, -1.0, 1.0)
     angle = (pan + 1.0) * math.pi / 4.0
     left = mono * math.cos(angle)
     right = mono * math.sin(angle)
     d = int(SAMPLE_RATE * haas_ms / 1000.0)
     if d > 0 and len(mono) > d:
-        right = np.concatenate([np.zeros(d), right[:-d]]) * 0.96 + right * 0.04
+        right = np.concatenate([np.zeros(d), right[:-d]]) * 0.94 + right * 0.06
     st = np.stack([left, right], axis=1)
-    return np.ascontiguousarray((np.clip(st, -1.0, 1.0) * 32000.0).astype(np.int16))
+    return np.ascontiguousarray((np.clip(st, -1.0, 1.0) * 30000.0).astype(np.int16))
 
 
 class SoundManager:
-    """Synthesizes and plays all combat SFX. Never raises on missing audio hardware."""
+    """Synthesizes and plays warm, throttled procedural Wuxia SFX. Never raises."""
 
-    def __init__(self, volume: float = 0.8, enabled: bool = True, synthesize: bool = True) -> None:
+    def __init__(self, volume: float = 0.72, enabled: bool = True, synthesize: bool = True) -> None:
         self.volume = float(volume)
         self.enabled = False
         self.waveforms: Dict[str, np.ndarray] = {}
@@ -573,14 +557,11 @@ class SoundManager:
         if enabled:
             self._init_mixer()
 
-    # -- setup ---------------------------------------------------------------
     def _synthesize_all(self) -> None:
-        rng = np.random.default_rng(20241226)
         for i, (name, (builder, gain)) in enumerate(_recipes().items()):
             mono = builder(np.random.default_rng(1000 + i))
-            pan = {"white_swing": -0.15, "dodge": 0.2, "grapple_launch": 0.1}.get(name, 0.0)
+            pan = {"white_swing": -0.10, "dodge": 0.12, "grapple_launch": 0.08}.get(name, 0.0)
             self.waveforms[name] = _to_stereo_int16(mono, gain, pan)
-        del rng
 
     def _init_mixer(self) -> None:
         try:
@@ -588,11 +569,11 @@ class SoundManager:
 
             self._pg = pygame
             if not pygame.mixer.get_init():
-                pygame.mixer.pre_init(SAMPLE_RATE, -16, 2, 512)
-                pygame.mixer.init(SAMPLE_RATE, -16, 2, 512)
+                pygame.mixer.pre_init(SAMPLE_RATE, -16, 2, 1024)
+                pygame.mixer.init(SAMPLE_RATE, -16, 2, 1024)
             if not pygame.mixer.get_init():
                 return
-            pygame.mixer.set_num_channels(24)
+            pygame.mixer.set_num_channels(16)
             for name, arr in self.waveforms.items():
                 self.sounds[name] = self._make_sound(pygame, arr)
             self.enabled = bool(self.sounds)
@@ -615,7 +596,6 @@ class SoundManager:
                 data = data.mean(axis=1, keepdims=True).astype(np.int16)
         return pygame.mixer.Sound(buffer=np.ascontiguousarray(data).tobytes())
 
-    # -- public API ----------------------------------------------------------
     @property
     def sound_names(self) -> List[str]:
         return list(self.waveforms.keys())
@@ -624,7 +604,6 @@ class SoundManager:
         self.volume = max(0.0, min(1.0, float(volume)))
 
     def play(self, name: str, volume: float = 1.0) -> bool:
-        """Play a named sound. Returns False if skipped / unavailable."""
         if not self.enabled:
             return False
         snd = self.sounds.get(name)
@@ -644,7 +623,7 @@ class SoundManager:
         return self.play(name)
 
     def play_events(self, events: Iterable[CombatEvent]) -> int:
-        """Play one frame of events (dedupes identical sounds within the same call)."""
+        """Play one frame of events with deduplication & anti-buzz cooldown throttling."""
         self._frame += 1
         played = set()
         count = 0
@@ -652,7 +631,11 @@ class SoundManager:
             name = EVENT_TO_SOUND.get(ev.event_type)
             if name is None or name in played:
                 continue
+            last_f = self._last_play_frame.get(name, -999)
+            if name in ("white_swing", "white_hit", "armor", "dodge") and (self._frame - last_f) < 4:
+                continue
             played.add(name)
+            self._last_play_frame[name] = self._frame
             if self.play(name):
                 count += 1
         return count

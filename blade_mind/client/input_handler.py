@@ -42,12 +42,13 @@ from blade_mind.core.weapons import get_weapon_spec
 from blade_mind.core.world_map import get_floor_layout
 
 CHARGE_HOLD_TICKS: int = 10      # >= 10 ticks (~167ms) held -> blue focus charge
+CHORD_PARRY_WINDOW_TICKS: int = 5  # LMB+RMB simultaneous chord window (~83ms) for authentic Naraka Parry
 MOUSE_IDLE_TICKS: int = 90       # mouse unmoved this long -> auto-aim at opponent
 INPUT_BUFFER_TICKS: int = 8      # 133ms fighting-game input buffer
 GRAPPLE_CLICK_SLACK: float = 25.0
 
 _ATTACK_KEYS = {pygame.K_j}
-_PARRY_KEYS = {pygame.K_k}
+_PARRY_KEYS = {pygame.K_k, pygame.K_x}
 _DODGE_KEYS = {pygame.K_SPACE, pygame.K_LSHIFT, pygame.K_RSHIFT}
 _HEAL_KEYS = {pygame.K_c, pygame.K_4, pygame.K_KP4}
 _MOVE_KEYS = {
@@ -73,6 +74,7 @@ _SCANCODE_TO_KEY: Dict[int, int] = {
     getattr(pygame, "KSCAN_RIGHT", 79): pygame.K_RIGHT,
     getattr(pygame, "KSCAN_J", 13): pygame.K_j,
     getattr(pygame, "KSCAN_K", 14): pygame.K_k,
+    getattr(pygame, "KSCAN_X", 27): pygame.K_x,
     getattr(pygame, "KSCAN_Q", 20): pygame.K_q,
     getattr(pygame, "KSCAN_E", 8): pygame.K_e,
     getattr(pygame, "KSCAN_F", 9): pygame.K_f,
@@ -182,14 +184,18 @@ class InputHandler:
         self._aim_angle: Optional[float] = None
         self._tick: int = 0
         self._atk_held: bool = False
+        self._atk_variant: str = "h"     # "h" = LMB Horizontal (平击) | "v" = RMB Vertical (纵击)
         self._atk_ticks: int = 0
         self._charge_sent: bool = False
         self._atk_consumed: bool = False
+        self._lmb_press_tick: int = -100
+        self._rmb_press_tick: int = -100
         self.grapple_aiming = False
         # Fighting-game input buffer: (CombatAction, expires_at_tick)
         self._buffered_action: CombatAction = CombatAction.NONE
         self._buffer_expire_tick: int = -1
         self._buffered_target: Optional[Tuple[float, float]] = None
+        self._buffered_variant: str = "h"
 
     def set_auto_aim(self, enabled: bool) -> None:
         self.auto_aim = bool(enabled)
@@ -213,6 +219,7 @@ class InputHandler:
         self._buffered_action = CombatAction.NONE
         self._buffer_expire_tick = -1
         self._buffered_target = None
+        self._buffered_variant = "h"
 
     def get_active_key_labels(self) -> Tuple[str, ...]:
         """Return currently held key labels for optional HUD confirmation."""
@@ -226,8 +233,11 @@ class InputHandler:
         if pygame.K_d in self._keys or pygame.K_RIGHT in self._keys:
             out.append("D")
         if self._atk_held:
-            out.append("蓄" if self._charge_sent else "攻")
-        if 3 in self._buttons or pygame.K_k in self._keys:
+            if self._charge_sent:
+                out.append("纵蓄" if self._atk_variant == "v" else "平蓄")
+            else:
+                out.append("纵" if self._atk_variant == "v" else "平")
+        if 2 in self._buttons or pygame.K_k in self._keys or pygame.K_x in self._keys:
             out.append("振")
         if pygame.K_SPACE in self._keys or pygame.K_LSHIFT in self._keys:
             out.append("闪")
@@ -262,12 +272,17 @@ class InputHandler:
         return (mx / n, my / n)
 
     def _buffer(
-        self, action: CombatAction, ttl: int = INPUT_BUFFER_TICKS, target: Optional[Tuple[float, float]] = None
+        self,
+        action: CombatAction,
+        ttl: int = INPUT_BUFFER_TICKS,
+        target: Optional[Tuple[float, float]] = None,
+        variant: str = "h",
     ) -> None:
         if action != CombatAction.NONE:
             self._buffered_action = action
             self._buffer_expire_tick = self._tick + ttl
             self._buffered_target = target
+            self._buffered_variant = variant
 
     def _in_arena(self, pos: Tuple[float, float]) -> bool:
         limit_w = ARENA_WIDTH if self._panel_open else WINDOW_WIDTH
@@ -306,6 +321,7 @@ class InputHandler:
         edge_v = edge_f = edge_dodge = edge_parry = edge_e = edge_c = False
         grapple_fire: Optional[Tuple[float, float]] = None
         attack_pressed = attack_released = False
+        attack_press_var: str = self._atk_variant
         mouse_moved = False
 
         match_over = bool(arena is not None and arena.match_over)
@@ -397,6 +413,7 @@ class InputHandler:
                     edge_parry = True
                 if k in _ATTACK_KEYS and not self._atk_held:
                     attack_pressed = True
+                    attack_press_var = "h"
             elif ev.type == pygame.KEYUP:
                 k = self._resolve_key(ev)
                 self._keys.discard(k)
@@ -434,13 +451,36 @@ class InputHandler:
                         self.grapple_aiming = False
                         continue
                 self._buttons.add(ev.button)
-                if ev.button == 1 and not self._atk_held:
-                    attack_pressed = True
-                elif ev.button == 3:
+                if ev.button == 2:
+                    # Middle mouse button = quick single-key Parry (振刀)!
                     edge_parry = True
+                elif ev.button == 1:
+                    self._lmb_press_tick = self._tick
+                    if 3 in self._buttons or (self._tick - self._rmb_press_tick) <= CHORD_PARRY_WINDOW_TICKS:
+                        # Authentic Naraka PC LMB + RMB simultaneous chord = Parry (振刀)!
+                        edge_parry = True
+                        self._atk_held = False
+                        self._atk_consumed = True
+                        self._charge_sent = False
+                    elif not self._atk_held:
+                        attack_pressed = True
+                        attack_press_var = "h"
+                elif ev.button == 3:
+                    self._rmb_press_tick = self._tick
+                    if 1 in self._buttons or (self._tick - self._lmb_press_tick) <= CHORD_PARRY_WINDOW_TICKS:
+                        # Authentic Naraka PC LMB + RMB simultaneous chord = Parry (振刀)!
+                        edge_parry = True
+                        self._atk_held = False
+                        self._atk_consumed = True
+                        self._charge_sent = False
+                    elif not self._atk_held:
+                        attack_pressed = True
+                        attack_press_var = "v"
             elif ev.type == pygame.MOUSEBUTTONUP:
                 self._buttons.discard(ev.button)
-                if ev.button == 1 and self._atk_held:
+                if ev.button == 1 and self._atk_held and self._atk_variant == "h":
+                    attack_released = True
+                elif ev.button == 3 and self._atk_held and self._atk_variant == "v":
                     attack_released = True
             elif ev.type == pygame.MOUSEMOTION:
                 self._mouse_pos = tuple(ev.pos)  # type: ignore[assignment]
@@ -466,11 +506,14 @@ class InputHandler:
         if mouse_moved:
             self._mouse_active_tick = self._tick
 
-        # ---- attack button state machine ----
+        # ---- attack button state machine (LMB=Horizontal 平击, RMB=Vertical 纵击) ----
         combat = CombatAction.NONE
+        combat_variant = self._atk_variant
         combat_target: Optional[Tuple[float, float]] = None
         if attack_pressed:
             self._atk_held = True
+            self._atk_variant = attack_press_var
+            combat_variant = attack_press_var
             self._atk_ticks = 0
             self._charge_sent = False
             self._atk_consumed = False
@@ -488,18 +531,19 @@ class InputHandler:
             if instant:
                 combat = CombatAction.WHITE_ATTACK
                 self._atk_consumed = True
-                self._buffer(combat)
+                self._buffer(combat, variant=combat_variant)
         if self._atk_held:
+            combat_variant = self._atk_variant
             if attack_released:
                 self._atk_held = False
                 if self._atk_consumed:
                     pass
                 elif self._charge_sent or (me is not None and me.state in (FighterState.CHARGING, FighterState.CHUANG_BU)):
                     combat = CombatAction.RELEASE_BLUE
-                    self._buffer(combat)
+                    self._buffer(combat, variant=combat_variant)
                 else:
                     combat = CombatAction.WHITE_ATTACK
-                    self._buffer(combat)
+                    self._buffer(combat, variant=combat_variant)
                 self._charge_sent = False
                 self._atk_ticks = 0
             else:
@@ -549,6 +593,7 @@ class InputHandler:
             if self._tick <= self._buffer_expire_tick:
                 combat = self._buffered_action
                 combat_target = self._buffered_target
+                combat_variant = self._buffered_variant
             else:
                 self.consume_buffered_action()
 
@@ -586,6 +631,7 @@ class InputHandler:
             aim_angle=aim,
             grapple_target=combat_target if combat == CombatAction.GRAPPLE_ENEMY else None,
             interact=edge_e,
+            attack_variant=combat_variant if combat_variant in ("h", "v") else "h",
         )
         return cmd, flags
 

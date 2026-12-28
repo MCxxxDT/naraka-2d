@@ -906,6 +906,7 @@ class CombatEngine:
         f.parry_active = False
         f.parry_recovery = False
         f.has_hit_current_swing = False
+        f.attack_variant = "v" if cmd.attack_variant == "v" else "h"
         self._record_event(events, EventType.CHARGE_START, f.fighter_id, x=f.x, y=f.y)
 
     def _enter_attack(
@@ -929,6 +930,7 @@ class CombatEngine:
         f.parry_active = False
         f.parry_recovery = False
         f.has_hit_current_swing = False
+        f.attack_variant = "v" if cmd.attack_variant == "v" else "h"
 
         if spec.stamina_cost > 0.0:
             f.stamina = max(0.0, f.stamina - spec.stamina_cost)
@@ -1894,10 +1896,17 @@ class CombatEngine:
                         )
                         break
 
-            # 2. Stealth bamboo grove
+            # 2. Stealth bamboo grove: charging or readying parry stays hidden quietly!
+            # Only releasing swings/skills/grapples or walking within BAMBOO_REVEAL_DIST breaks stealth.
             in_b = is_in_bamboo(f.x, f.y, f.floor)
             near_opp = f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= BAMBOO_REVEAL_DIST
-            noisy = f.state not in (FighterState.IDLE, FighterState.MOVE, FighterState.HEALING)
+            noisy = f.state not in (
+                FighterState.IDLE,
+                FighterState.MOVE,
+                FighterState.HEALING,
+                FighterState.CHARGING,
+                FighterState.PARRY,
+            )
             f.in_stealth = bool(in_b and not near_opp and not noisy)
 
             # 3. Soul Bloom (返魂花) pickup

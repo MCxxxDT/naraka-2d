@@ -1275,6 +1275,14 @@ class InkRenderer:
 
         if telemetry.debug_overlay and arena.fighters[0].floor == arena.fighters[1].floor:
             self._draw_debug_under(view_fighters)
+        # Live diegetic Boss vision & weapon attack reach rings (visible in PVE/Tower without F2!)
+        if (
+            (telemetry.game_mode == GameMode.SHOWDOWN_PVE or telemetry.tower_mode)
+            and not arena.match_over
+            and arena.fighters[1].floor == cur_floor
+            and arena.fighters[1].state != FighterState.KO
+        ):
+            self._draw_boss_range_rings(arena, view_fighters[1], telemetry)
         if telemetry.grapple_aiming:
             self._draw_grapple_aim_overlay(self.under, view_fighters[0], telemetry, cx, cy, view_w)
         self.world.blit(self.under, (0, 0))
@@ -2518,7 +2526,24 @@ class InkRenderer:
                     ws.weapon_id == "spear"
                     and f.state in (FighterState.WHITE_1, FighterState.WHITE_2, FighterState.WHITE_3, FighterState.BLUE_RELEASE_1)
                 )
-                if is_spear_thrust:
+                if f.attack_variant == "v" and not f.is_unarmed:
+                    # Distinct RMB Vertical Heavy (`纵击`): narrow piercing golden-amber overhead cleave!
+                    fa = f.facing
+                    nx, ny = -math.sin(fa), math.cos(fa)
+                    r_v = r_out * 1.18
+                    tip = (x + math.cos(fa) * r_v, y + math.sin(fa) * r_v)
+                    vcol = (255, 198, 92) if not spec.is_blue else (112, 224, 255)
+                    blade_pts = [
+                        (x + nx * 8, y + ny * 8),
+                        (x + math.cos(fa) * (r_v * 0.72) + nx * 16, y + math.sin(fa) * (r_v * 0.72) + ny * 16),
+                        tip,
+                        (x + math.cos(fa) * (r_v * 0.72) - nx * 16, y + math.sin(fa) * (r_v * 0.72) - ny * 16),
+                        (x - nx * 8, y - ny * 8),
+                    ]
+                    pygame.draw.polygon(o, (*vcol, int(138 * fade)), blade_pts)
+                    pygame.draw.line(o, (255, 252, 238, int(252 * fade)), (x, y), tip, 6 if spec.is_blue else 4)
+                    pygame.draw.circle(o, (*vcol, int(185 * fade)), (int(tip[0]), int(tip[1])), 12 if spec.is_blue else 7, 2)
+                elif is_spear_thrust:
                     # Authentic 长枪「哪吒闹海」 blazing straight piercing lance + shockwave rings!
                     fa = f.facing
                     nx, ny = -math.sin(fa), math.cos(fa)
@@ -2673,6 +2698,30 @@ class InkRenderer:
     def _ai_delay_label(self, telemetry: TelemetrySnapshot) -> str:
         ms = int(telemetry.effective_delay_ms)
         return "-0ms 实时作弊" if ms <= 0 else f"AI视角 (-{ms}ms)"
+
+    def _draw_boss_range_rings(
+        self, arena: ArenaSnapshot, boss_view: FighterSnapshot, tel: TelemetrySnapshot
+    ) -> None:
+        """Subtle diegetic outer vision/aggro ring + inner weapon reach ring around Boss."""
+        u = self.under
+        bx, by = boss_view.x, boss_view.y
+        p0 = arena.fighters[0]
+        b_real = arena.fighters[1]
+        v_r = max(180.0, float(tel.boss_vision_range))
+        dist = math.hypot(p0.x - b_real.x, p0.y - b_real.y)
+        detected = (p0.floor == b_real.floor) and (not p0.in_stealth) and (dist <= v_r)
+        # Outer dashed vision ring (calm jade-amber when hidden/out of range -> vermilion when locked!)
+        v_col = (232, 78, 72, 130) if detected else (142, 206, 178, 108)
+        dashed_circle(u, v_col, (bx, by), v_r, 2, 48, self.frame * 0.008)
+        lbl_v = f"视野 {int(v_r)}px · 锁定" if detected else f"视野 {int(v_r)}px · 丢失"
+        ly = by - v_r + 14 if (by - v_r + 14) >= 112 else min(WINDOW_HEIGHT - 68, by + v_r - 14)
+        self.text_outlined(u, lbl_v, 10, (255, 198, 188) if detected else (168, 226, 198), C["obsidian"], (clamp(bx, 110, WINDOW_WIDTH - 110), ly), "center", "ui")
+        # Inner weapon attack reach ring (actual Boss weapon reach so spacing & dodging are readable!)
+        ws = get_weapon_spec(b_real.weapon_id)
+        atk_r = ws.white_1.range_px
+        blue_r = ws.blue_1.range_px
+        pygame.draw.circle(u, (255, 168, 78, 128), (int(bx), int(by)), int(atk_r), 2)
+        dashed_circle(u, (108, 192, 255, 140), (bx, by), blue_r, 1, 24, -self.frame * 0.015)
 
     def _draw_debug_under(self, view_fighters: Tuple[FighterSnapshot, FighterSnapshot]) -> None:
         u = self.under
@@ -3283,7 +3332,7 @@ class InkRenderer:
                 pygame.draw.rect(out, C["vermilion"], pb, border_radius=3)
                 self.text(out, act_txt, 12, (252, 246, 236), pb.center, "center", "ui", True)
             else:
-                hint = "WASD 走位 · 左键 连斩/蓝蓄 · 右键 振刀 · Shift/空格 闪避 · Q+左键 飞索(可钩地) · E 交互拾取 · Tab 背包 · 1/2 切兵 · 4 凝血丸"
+                hint = "WASD 走位 · 左键 平击/蓝蓄 · 右键 纵击/重蓄 · 双键/X/中键 振刀 · 空格 闪避 · Q+左键 飞索 · E 拾取 · Tab 背包 · 1/2 切兵 · 4 凝血丸"
                 self.text_outlined(out, hint, 11, (164, 158, 148), C["obsidian"], (16, WINDOW_HEIGHT - 20), "midleft", "ui", False)
 
     def _draw_bar_dir(self, out, rect, frac, color, left, trail=None) -> None:

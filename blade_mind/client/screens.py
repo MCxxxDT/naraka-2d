@@ -98,6 +98,7 @@ class GameScreens:
         self.setup_hero_id: str = DEFAULT_HERO_ID
         self.setup_weapon_id: str = DEFAULT_WEAPON_ID
         self.selected_stage_idx: int = 0
+        self.hub_show_classic: bool = False
 
         # Anti-misclick lock timer upon entering SOULJADE_PICK
         self._souljade_lock_ticks: int = 0
@@ -410,6 +411,9 @@ class GameScreens:
         )
 
     def _apply_internal_or_emit(self, act: str, payload: Dict[str, Any]) -> MenuAction:
+        if act == "toggle_hub_classic":
+            self.hub_show_classic = not self.hub_show_classic
+            return MenuAction("ui_click")
         if act == "setup_ai":
             self.setup_ai_mode = payload["mode"]
             return MenuAction("ui_click")
@@ -647,67 +651,98 @@ class GameScreens:
 
         self._draw_showdown_header(screen, "无 尽 征 神 塔  ·  破 境 登 巅", camp)
 
-        # Hero Card: Infinite Tower Default Save Resume!
         t_next = max(1, camp.tower_next_floor)
         t_best = max(t_next, camp.tower_best_floor)
         t_stat = camp.tower_last_status
-        hero_card = pygame.Rect(52, 98, WINDOW_WIDTH - 104, 152)
-        self._draw_glass_panel(screen, hero_card, alpha=228)
-        pygame.draw.rect(screen, C["ochre_gold"], hero_card, 2, border_radius=5)
 
-        if t_stat == "cleared" and t_next > 1:
-            stat_txt, stat_col = f"已通关第 {t_next - 1} 层 · 默认续战", C["hp_green"]
-            cta_lbl = f"继续攀登 · 第 {t_next} 层 [Enter]"
-        elif t_stat == "dead":
-            stat_txt, stat_col = f"上次止步第 {t_next} 层 · 默认重战本层", C["red_parry"]
-            cta_lbl = f"再战第 {t_next} 层 [Enter]"
-        else:
-            stat_txt, stat_col = "全新征程 · 八大环境无限轮回爬塔", C["blue_tier2"]
-            cta_lbl = "踏入无尽塔 · 第 1 层 [Enter]"
+        if not self.hub_show_classic:
+            # 100% Infinite Tower View (NO misleading 6-stage classic grid dominating the screen!)
+            hero_card = pygame.Rect(52, 98, WINDOW_WIDTH - 104, 152)
+            self._draw_glass_panel(screen, hero_card, alpha=232)
+            pygame.draw.rect(screen, C["ochre_gold"], hero_card, 2, border_radius=5)
 
-        self._draw_text(screen, f"无尽征神塔 · 第 {t_next} 层 / ∞", 34, C["blue_tier2"], (hero_card.x + 28, hero_card.y + 18), "topleft", "brush", True)
-        self._draw_text(screen, stat_txt, 14, stat_col, (hero_card.x + 30, hero_card.y + 62), "topleft", "ui", True)
-        hp_preview = int(camp.tower_saved_hp) if camp.tower_saved_hp > 0 else int(camp.player_level_max_hp)
-        self._draw_text(
-            screen,
-            f"最高纪录：第 {t_best} 层  ·  存档气血：{hp_preview}  ·  凝血丸 ×{camp.tower_saved_heals}  ·  飞索 ×{camp.tower_saved_grapples}  ·  仅限相邻 ±1 层",
-            12, C["ink_mid"], (hero_card.x + 30, hero_card.y + 92), "topleft", "ui",
-        )
-        # Upcoming infinite floor ladder preview pills inside hero card
-        px = hero_card.x + 30
-        for fl in range(max(1, t_next - 1), t_next + 4):
-            bs = build_tower_floor_boss(fl)
-            is_cur = fl == t_next
-            pw = 152
-            pr = pygame.Rect(px, hero_card.y + 116, pw, 26)
-            pygame.draw.rect(screen, (72, 30, 26) if is_cur else (26, 30, 40), pr, border_radius=3)
-            pygame.draw.rect(screen, C["blue_tier2"] if is_cur else (70, 76, 92), pr, 1, border_radius=3)
-            lbl = f"F{fl}·{FLOOR_LAYOUTS[bs.theme_floor_id].short_tag}·{bs.boss_name[:2]}"
-            self._draw_text(screen, lbl, 11, C["blue_tier2"] if is_cur else C["ink_mid"], pr.center, "center", "ui", is_cur)
-            px += pw + 8
+            if t_stat == "cleared" and t_next > 1:
+                stat_txt, stat_col = f"已通关第 {t_next - 1} 层 · 默认续战", C["hp_green"]
+                cta_lbl = f"继续攀登 · 第 {t_next} 层 [Enter]"
+            elif t_stat == "dead":
+                stat_txt, stat_col = f"上次止步第 {t_next} 层 · 默认重战本层", C["red_parry"]
+                cta_lbl = f"再战第 {t_next} 层 [Enter]"
+            else:
+                stat_txt, stat_col = "层数无上限 · 八大建筑环境循环演进 · 首领掉落六品神兵与魂冢", C["blue_tier2"]
+                cta_lbl = "踏入无尽塔 · 第 1 层 [Enter]"
 
-        self._reg_btn(
-            screen, pygame.Rect(hero_card.right - 332, hero_card.y + 22, 304, 46),
-            cta_lbl, "start_tower_resume", primary=True, font_size=16,
-        )
-        self._reg_btn(
-            screen, pygame.Rect(hero_card.right - 332, hero_card.y + 76, 146, 32),
-            "从第 1 层重开", "start_tower_fresh", font_size=12,
-        )
-        self._reg_btn(
-            screen, pygame.Rect(hero_card.right - 174, hero_card.y + 76, 146, 32),
-            "切换英雄/神兵", "open_showdown_prep", {"stage_idx": -1}, font_size=12,
-        )
+            self._draw_text(screen, f"无尽征神塔 · 第 {t_next} 层 / ∞", 36, C["blue_tier2"], (hero_card.x + 28, hero_card.y + 18), "topleft", "brush", True)
+            self._draw_text(screen, stat_txt, 14, stat_col, (hero_card.x + 30, hero_card.y + 64), "topleft", "ui", True)
+            hp_preview = int(camp.tower_saved_hp) if camp.tower_saved_hp > 0 else int(camp.player_level_max_hp)
+            self._draw_text(
+                screen,
+                f"历史最高：第 {t_best} 层  ·  存档气血：{hp_preview}  ·  凝血丸 ×{camp.tower_saved_heals}  ·  飞索 ×{camp.tower_saved_grapples}  ·  仅限相邻 ±1 层  ·  魂玉 {len(camp.owned_jades)}/{len(SOULJADE_CATALOG)}(限装{MAX_EQUIPPED_SOULJADES})",
+                12, C["ink_mid"], (hero_card.x + 30, hero_card.y + 98), "topleft", "ui",
+            )
+            self._reg_btn(
+                screen, pygame.Rect(hero_card.right - 332, hero_card.y + 24, 304, 48),
+                cta_lbl, "start_tower_resume", primary=True, font_size=16,
+            )
+            self._reg_btn(
+                screen, pygame.Rect(hero_card.right - 332, hero_card.y + 82, 146, 36),
+                "从第 1 层重开", "start_tower_fresh", font_size=13,
+            )
+            self._reg_btn(
+                screen, pygame.Rect(hero_card.right - 174, hero_card.y + 82, 146, 36),
+                "切换英雄/神兵", "open_showdown_prep", {"stage_idx": -1}, font_size=13,
+            )
 
-        # Compact Classic 6-Stage Course Defense Section (discrete secondary grid!)
+            # Spacious 2x3 upcoming INFINITE FLOOR preview cards (F{next} .. F{next+5} -> ∞)
+            self._draw_text(
+                screen,
+                f"前方塔层预览（第 {t_next} 层 → 第 {t_next + 5} 层 → ∞ · 八境轮回 · 击破掉落魂冢舔包）",
+                14, C["ochre_gold"], (54, 266), "topleft", "ui", True,
+            )
+            cols, cw, ch, gx, gy = 3, 376, 146, 24, 16
+            x0 = (WINDOW_WIDTH - (cols * cw + (cols - 1) * gx)) // 2
+            y0 = 294
+            for offset in range(6):
+                fl = t_next + offset
+                bs = build_tower_floor_boss(fl)
+                row, col = divmod(offset, cols)
+                r = pygame.Rect(x0 + col * (cw + gx), y0 + row * (ch + gy), cw, ch)
+                is_cur = offset == 0
+                self._draw_glass_panel(screen, r, alpha=232 if is_cur else 196)
+                rs = get_rarity_spec(bs.boss_rarity)
+                b_col = C["blue_tier2"] if is_cur else rs.color
+                pygame.draw.rect(screen, b_col, r, 2 if is_cur else 1, border_radius=4)
+                draw_hero_portrait(screen, bs.boss_hero_id, (r.x + 48, r.y + 52), size=54, ring_color=b_col)
+                self._draw_text(
+                    screen, f"第 {fl} 层 · {bs.boss_name}",
+                    21, C["blue_tier2"] if is_cur else C["ink_dark"], (r.x + 88, r.y + 18), "topleft", "brush", True,
+                )
+                self._draw_text(
+                    screen, f"{FLOOR_LAYOUTS[bs.theme_floor_id].name_cn} · {bs.archetype_tag}",
+                    11, rs.color, (r.x + 88, r.y + 50), "topleft", "ui", True,
+                )
+                self._draw_text(
+                    screen, f"HP {int(bs.boss_hp)} · 罡 {int(bs.boss_aegis)} · 视野 {int(bs.vision_range)}px",
+                    11, C["ink_mid"], (r.x + 88, r.y + 72), "topleft", "ui",
+                )
+                tag_txt = f"当前待战 · {rs.label_cn}品兵器" if is_cur else (f"词缀: {bs.affix_label}" if bs.affix_label else f"预计掉落 {rs.label_cn}品+")
+                badge = pygame.Rect(r.x + 16, r.bottom - 36, r.w - 32, 24)
+                pygame.draw.rect(screen, (22, 26, 36), badge, border_radius=3)
+                pygame.draw.rect(screen, b_col, badge, 1, border_radius=3)
+                self._draw_text(screen, tag_txt, 11, b_col, badge.center, "center", "ui", True)
+
+            self._reg_btn(screen, pygame.Rect(52, 634, 196, 46), "返回主页 [ESC]", "back_menu", font_size=15)
+            self._reg_btn(screen, pygame.Rect(WINDOW_WIDTH - 296, 634, 244, 46), "经典六关（答辩演示）", "toggle_hub_classic", font_size=14)
+            return
+
+        # Secondary Classic 6-Stage View (toggled cleanly for course defense!)
         self._draw_text(
             screen,
             "经典六关模式 · 落日武阁剧情（答辩演示 / 重刷经验升级）",
-            14, C["ink_mid"], (54, 264), "topleft", "ui", True,
+            15, C["ochre_gold"], (54, 102), "topleft", "ui", True,
         )
-        cols, cw, ch, gx, gy = 3, 376, 138, 24, 14
+        cols, cw, ch, gx, gy = 3, 376, 198, 24, 22
         x0 = (WINDOW_WIDTH - (cols * cw + (cols - 1) * gx)) // 2
-        y0 = 290
+        y0 = 136
         for idx, st in enumerate(SHOWDOWN_STAGES):
             row, col = divmod(idx, cols)
             r = pygame.Rect(x0 + col * (cw + gx), y0 + row * (ch + gy), cw, ch)
@@ -716,50 +751,36 @@ class GameScreens:
             hov = r.collidepoint(self._mouse_pos) and playable
             self._buttons.append((r, "open_showdown_prep" if playable else "noop_locked", {"stage_idx": idx}))
             is_cur = idx == self.selected_stage_idx
-            self._draw_glass_panel(screen, r, alpha=224 if hov else (200 if playable else 136))
+            self._draw_glass_panel(screen, r, alpha=232 if hov else (210 if playable else 138))
             if status == "ok":
-                b_col, s_txt = C["hp_green"], f"推荐 Lv.{st.req_level}"
+                b_col, s_txt = C["hp_green"], f"推荐 Lv.{st.req_level} · 可迎战"
             elif status == "suppressed":
-                b_col, s_txt = C["dodge_gold"], f"越级 -{gap}级"
+                b_col, s_txt = C["dodge_gold"], f"越级 -{gap}级 · 软压制"
             elif status == "hard_locked":
-                b_col, s_txt = C["red_parry"], f"需 Lv.{max(1, st.req_level - 5)}"
+                b_col, s_txt = C["red_parry"], f"等级锁 · 需 Lv.{max(1, st.req_level - 5)}"
             else:
-                b_col, s_txt = (128, 108, 92), f"未解锁"
+                b_col, s_txt = (128, 108, 92), f"未解锁 · 先破第 {idx} 关"
             if hov or (is_cur and playable):
                 pygame.draw.rect(screen, b_col, r, 2 if hov else 1, border_radius=4)
 
             bh = get_hero_spec(st.boss_hero_id)
             bw = get_weapon_spec(st.boss_weapon_id)
-            draw_hero_portrait(screen, st.boss_hero_id, (r.x + 44, r.y + 48), size=50, ring_color=b_col if playable else (88, 76, 68))
-            self._draw_text(
-                screen, f"第 {st.stage_index} 关 · {st.boss_name}",
-                19, C["ink_dark"] if playable else (136, 130, 126), (r.x + 82, r.y + 18), "topleft", "brush", True,
-            )
-            self._draw_text(
-                screen, f"{FLOOR_LAYOUTS[st.floor_id].short_tag} · {bh.name}({bw.name}) · HP {int(st.boss_hp)}",
-                11, C["ink_mid"] if playable else (106, 100, 96), (r.x + 82, r.y + 48), "topleft", "ui",
-            )
-            self._draw_text(
-                screen, self._wrap_text(st.intro_line, 11, r.w - 30, "ui", 1)[0],
-                11, C["ink_mid"] if playable else (102, 96, 92), (r.x + 16, r.y + 78), "topleft", "ui",
-            )
-            badge = pygame.Rect(r.x + 16, r.bottom - 32, 96, 22)
+            draw_hero_portrait(screen, st.boss_hero_id, (r.x + 52, r.y + 56), size=62, ring_color=b_col if playable else (88, 76, 68))
+            self._draw_text(screen, f"第 {st.stage_index} 关 · {st.boss_name}", 22, C["ink_dark"] if playable else (136, 130, 126), (r.x + 96, r.y + 22), "topleft", "brush", True)
+            self._draw_text(screen, f"{FLOOR_LAYOUTS[st.floor_id].name_cn}", 12, b_col if playable else (112, 104, 98), (r.x + 96, r.y + 54), "topleft", "ui", True)
+            self._draw_text(screen, f"{bh.name} · {bw.name} · HP {int(st.boss_hp)} · 罡 {int(st.boss_aegis)}", 11, C["ink_mid"] if playable else (106, 100, 96), (r.x + 96, r.y + 74), "topleft", "ui")
+            pygame.draw.line(screen, (62, 66, 80), (r.x + 18, r.y + 102), (r.right - 18, r.y + 102), 1)
+            for li, ln in enumerate(self._wrap_text(st.intro_line, 12, r.w - 36, "ui", 2)):
+                self._draw_text(screen, ln, 12, C["ink_mid"] if playable else (108, 102, 98), (r.x + 18, r.y + 114 + li * 18), "topleft", "ui")
+            badge = pygame.Rect(r.x + 18, r.bottom - 38, 152, 24)
             pygame.draw.rect(screen, (24, 26, 34), badge, border_radius=3)
             pygame.draw.rect(screen, b_col, badge, 1, border_radius=3)
             self._draw_text(screen, s_txt, 11, b_col, badge.center, "center", "ui", True)
             if playable:
-                self._draw_text(screen, "进入整备 →", 11, (246, 206, 152) if hov else C["ink_dark"], (r.right - 16, r.bottom - 21), "midright", "ui", True)
+                self._draw_text(screen, "进入整备 →", 12, (246, 206, 152) if hov else C["ink_dark"], (r.right - 18, r.bottom - 26), "midright", "ui", True)
 
-        jade_names = " · ".join(j.name for j in SOULJADE_CATALOG if j.jade_id in camp.owned_jades)
-        jade_line = (
-            f"魂玉库({len(camp.owned_jades)}/{len(SOULJADE_CATALOG)} · 最多同时装载 {MAX_EQUIPPED_SOULJADES} 颗)：{jade_names}"
-            if jade_names
-            else f"魂玉库(0/{len(SOULJADE_CATALOG)} · 最多同时装载 {MAX_EQUIPPED_SOULJADES} 颗)：击破首领魂冢舔包获取！"
-        )
-        self._draw_text(screen, jade_line, 11, C["ochre_gold"], (52, 594), "topleft", "ui", True)
-
-        self._reg_btn(screen, pygame.Rect(52, 634, 196, 46), "返回主页 [ESC]", "back_menu", font_size=15)
-        self._reg_btn(screen, pygame.Rect(WINDOW_WIDTH - 296, 634, 244, 46), "经典六关整备 [点击卡片]", "open_showdown_prep", {"stage_idx": -1}, font_size=14)
+        self._reg_btn(screen, pygame.Rect(52, 634, 224, 46), "← 返回无尽塔总览", "toggle_hub_classic", primary=True, font_size=15)
+        self._reg_btn(screen, pygame.Rect(WINDOW_WIDTH - 296, 634, 244, 46), "返回主页 [ESC]", "back_menu", font_size=14)
 
     # ------------------------------------------------------------------
     # SHOWDOWN STEP 2: STAGE PREP (Boss Briefing + Hero & Weapon Cards!)
