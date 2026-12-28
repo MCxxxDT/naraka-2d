@@ -412,6 +412,14 @@ def _snd_shrine_pickup(rng) -> np.ndarray:
     return _norm(_fade_edges(_pad(*layers)), 0.85)
 
 
+def _snd_chuangbu(rng) -> np.ndarray:
+    """Fist-blade Chuangbu burst dash: tight snappy air whip + metallic knuckle clack."""
+    t = _time(0.24)
+    whoosh = _bandpass(_noise(len(t), rng), 900, 5200) * _exp_env(t, 0.06, 0.0005)
+    snap = _sine(_sweep(1600, 520, t, 0.5), t) * _exp_env(t, 0.025, 0.0002) * 0.45
+    return _norm(_fade_edges(whoosh * 0.9 + snap), 0.78)
+
+
 def _snd_ui_click(rng) -> np.ndarray:
     """Crisp woodblock click."""
     t = _time(0.12)
@@ -454,6 +462,7 @@ def _recipes() -> Dict[str, Tuple[Callable[[np.random.Generator], np.ndarray], f
         "bloom_pickup": (_snd_bloom_pickup, 0.85),
         "aegis_broken": (_snd_aegis_broken, 1.0),
         "shrine_pickup": (_snd_shrine_pickup, 0.85),
+        "chuangbu": (_snd_chuangbu, 0.82),
         "ui_click": (_snd_ui_click, 0.7),
     }
 
@@ -490,6 +499,7 @@ EVENT_TO_SOUND: Dict[EventType, str] = {
     EventType.SOUL_BLOOM_PICKUP: "bloom_pickup",
     EventType.AEGIS_BROKEN: "aegis_broken",
     EventType.SHRINE_PICKUP: "shrine_pickup",
+    EventType.CHUANG_BU: "chuangbu",
 }
 
 

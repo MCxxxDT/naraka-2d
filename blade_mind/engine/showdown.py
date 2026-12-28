@@ -1,13 +1,21 @@
-"""Showdown (征神之路) 6-stage campaign, 9 Souljades, cross-stage boss adaptation & 4-step Dojo."""
+"""Showdown (征神之路) 6-stage campaign, 9 Souljades, Level/XP Gate & suppression, hero/weapon variety."""
 
 from __future__ import annotations
 
+import json
 import random
 from dataclasses import dataclass
+from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 from blade_mind.ai.player_profile import PlayerHabitProfile
+from blade_mind.core.config import MAX_HP
+from blade_mind.core.heroes import DEFAULT_HERO_ID
 from blade_mind.core.types import CombatEvent, EventType, RoundStats, SouljadeSpec
+from blade_mind.core.weapons import DEFAULT_WEAPON_ID
+
+MAX_PLAYER_LEVEL: int = 20
+LEVEL_SOFT_GAP_MAX: int = 5  # <=5 levels below: soft warning + suppression; >5: hard lock!
 
 SOULJADE_CATALOG: Tuple[SouljadeSpec, ...] = (
     SouljadeSpec(
@@ -64,7 +72,7 @@ SOULJADE_CATALOG: Tuple[SouljadeSpec, ...] = (
         name="焚天怒意",
         rarity="赤",
         summary="怒气暴涨 · 无双延寿",
-        detail="怒气获取效率 +50%，奥义觉醒时长延长至 12 秒。",
+        detail="怒气获取效率 +50%，奥义觉醒时长延长 +4 秒。",
     ),
     SouljadeSpec(
         jade_id="pojun",
@@ -84,10 +92,13 @@ class ShowdownStage:
     floor_id: int           # 0..5 climbing Sunset Pavilion!
     boss_name: str
     boss_title: str
-    ai_preset: str          # "blue_gamble" / "white_rush" / "parry_turtle" / "feint_master" / "balanced" / "ppo"
+    ai_preset: str
     boss_hp: float
     boss_aegis: float
     intro_line: str
+    req_level: int = 1      # Recommended/gated player level
+    boss_hero_id: str = "ji_canghai"
+    boss_weapon_id: str = "hengdao"
 
 
 SHOWDOWN_STAGES: Tuple[ShowdownStage, ...] = (
@@ -100,6 +111,9 @@ SHOWDOWN_STAGES: Tuple[ShowdownStage, ...] = (
         boss_hp=820.0,
         boss_aegis=240.0,
         intro_line="招式大开大合，善用蓝霸体蓄力——正适合练手「红光振刀破罡」！",
+        req_level=1,
+        boss_hero_id="ji_canghai",
+        boss_weapon_id="hengdao",
     ),
     ShowdownStage(
         stage_index=2,
@@ -109,7 +123,10 @@ SHOWDOWN_STAGES: Tuple[ShowdownStage, ...] = (
         ai_preset="white_rush",
         boss_hp=920.0,
         boss_aegis=280.0,
-        intro_line="疾风白刃连击——善用「真·蓝霸体蓄力」顶住平 A 反斩，它会记住你的出招习惯！",
+        intro_line="持拳刃贴身闯步连压——善用「真·蓝霸体蓄力」顶住平 A 反斩！",
+        req_level=3,
+        boss_hero_id="ning_hongye",
+        boss_weapon_id="fist_blade",
     ),
     ShowdownStage(
         stage_index=3,
@@ -119,7 +136,10 @@ SHOWDOWN_STAGES: Tuple[ShowdownStage, ...] = (
         ai_preset="parry_turtle",
         boss_hp=1000.0,
         boss_aegis=320.0,
-        intro_line="精于预判红振——用「蓄转闪」骗出空振，或卡长案凝血回春！",
+        intro_line="精于预判红振——用长枪「哪吒闹海」或蓄转闪骗出空振！",
+        req_level=6,
+        boss_hero_id="gu_qinghan",
+        boss_weapon_id="spear",
     ),
     ShowdownStage(
         stage_index=4,
@@ -129,7 +149,10 @@ SHOWDOWN_STAGES: Tuple[ShowdownStage, ...] = (
         ai_preset="feint_master",
         boss_hp=1060.0,
         boss_aegis=360.0,
-        intro_line="在狭长观澜回廊中游走骗振——善用回廊屏风与剑意碑争夺先手！",
+        intro_line="在狭长观澜回廊中游走骗振——善用屏风、竹林与剑意碑争夺先手！",
+        req_level=10,
+        boss_hero_id="gu_qinghan",
+        boss_weapon_id="hengdao",
     ),
     ShowdownStage(
         stage_index=5,
@@ -140,6 +163,9 @@ SHOWDOWN_STAGES: Tuple[ShowdownStage, ...] = (
         boss_hp=1140.0,
         boss_aegis=400.0,
         intro_line="已研读你前四关的战斗录像——针对你的习惯调整蓝霸、骗振与飞索策略！",
+        req_level=14,
+        boss_hero_id="ji_canghai",
+        boss_weapon_id="spear",
     ),
     ShowdownStage(
         stage_index=6,
@@ -150,28 +176,88 @@ SHOWDOWN_STAGES: Tuple[ShowdownStage, ...] = (
         boss_hp=1260.0,
         boss_aegis=460.0,
         intro_line="搭载 200ms 公平 PPO + GRU 跨关记忆反制，登顶落日武阁的终极论剑！",
+        req_level=18,
+        boss_hero_id="ning_hongye",
+        boss_weapon_id="hengdao",
     ),
 )
 
 
-class ShowdownCampaign:
-    """Manages 6-stage Showdown (征神之路) ascent, 9 Souljades & adaptive boss memory."""
+def xp_needed_for_level(level: int) -> int:
+    lvl = max(1, int(level))
+    return 110 + (lvl - 1) * 55
 
-    def __init__(self, seed: Optional[int] = None) -> None:
+
+class ShowdownCampaign:
+    """Manages 6-stage Showdown ascent, 9 Souljades, XP/Level gates, Hero/Weapon & scouting."""
+
+    def __init__(self, seed: Optional[int] = None, save_path: Optional[Path | str] = None) -> None:
         self._rng = random.Random(seed)
-        self.stage_idx: int = 0  # 0..5 -> SHOWDOWN_STAGES[stage_idx]
+        self._save_path: Optional[Path] = Path(save_path) if save_path is not None else None
+        self.stage_idx: int = 0
+        self.max_unlocked_stage_idx: int = 0
         self.owned_jades: List[str] = []
         self.current_choices: List[SouljadeSpec] = []
         self.completed: bool = False
         self.habit_profile: PlayerHabitProfile = PlayerHabitProfile()
 
-    def reset(self) -> ShowdownStage:
+        # v3.0 progression & loadout
+        self.player_level: int = 1
+        self.player_xp: int = 0
+        self.selected_hero_id: str = DEFAULT_HERO_ID
+        self.selected_weapon_id: str = DEFAULT_WEAPON_ID
+        self.last_xp_gained: int = 0
+        self.last_leveled_up: int = 0
+
+        if self._save_path is not None and self._save_path.is_file():
+            self.load_progress()
+
+    def reset(self, keep_level: bool = False) -> ShowdownStage:
         self.stage_idx = 0
+        self.max_unlocked_stage_idx = 0
         self.owned_jades = []
         self.current_choices = []
         self.completed = False
+        self.last_xp_gained = 0
+        self.last_leveled_up = 0
         self.habit_profile.reset()
+        if not keep_level:
+            self.player_level = 1
+            self.player_xp = 0
         return self.current_stage
+
+    def save_progress(self) -> None:
+        if self._save_path is None:
+            return
+        try:
+            self._save_path.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                "player_level": self.player_level,
+                "player_xp": self.player_xp,
+                "max_unlocked_stage_idx": self.max_unlocked_stage_idx,
+                "owned_jades": self.owned_jades,
+                "selected_hero_id": self.selected_hero_id,
+                "selected_weapon_id": self.selected_weapon_id,
+                "rounds_observed": self.habit_profile.rounds_observed,
+                "style_prior": list(self.habit_profile.style_prior),
+            }
+            self._save_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def load_progress(self) -> None:
+        if self._save_path is None or not self._save_path.is_file():
+            return
+        try:
+            data = json.loads(self._save_path.read_text(encoding="utf-8"))
+            self.player_level = max(1, min(MAX_PLAYER_LEVEL, int(data.get("player_level", 1))))
+            self.player_xp = max(0, int(data.get("player_xp", 0)))
+            self.max_unlocked_stage_idx = max(0, min(len(SHOWDOWN_STAGES) - 1, int(data.get("max_unlocked_stage_idx", 0))))
+            self.owned_jades = [j for j in data.get("owned_jades", []) if j in SOULJADE_BY_ID]
+            self.selected_hero_id = str(data.get("selected_hero_id", DEFAULT_HERO_ID))
+            self.selected_weapon_id = str(data.get("selected_weapon_id", DEFAULT_WEAPON_ID))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
 
     @property
     def total_stages(self) -> int:
@@ -182,13 +268,88 @@ class ShowdownCampaign:
         idx = max(0, min(len(SHOWDOWN_STAGES) - 1, self.stage_idx))
         return SHOWDOWN_STAGES[idx]
 
+    @property
+    def max_unlocked_floor(self) -> int:
+        return SHOWDOWN_STAGES[max(0, min(len(SHOWDOWN_STAGES) - 1, self.max_unlocked_stage_idx))].floor_id
+
+    @property
+    def next_level_xp(self) -> int:
+        return xp_needed_for_level(self.player_level)
+
+    @property
+    def player_level_max_hp(self) -> float:
+        return MAX_HP + (self.player_level - 1) * 28.0
+
+    @property
+    def player_level_dmg_mult(self) -> float:
+        return 1.0 + (self.player_level - 1) * 0.025
+
+    def check_stage_access(self, stage_idx: int) -> Tuple[str, int, float, float]:
+        """Return (status, gap, p1_dmg_mult, boss_dmg_mult) for hybrid level gating.
+
+        status:
+          - "floor_locked": previous stage not yet cleared
+          - "ok": player_level >= req_level (no suppression)
+          - "suppressed": 1 <= gap <= 5 (soft warning, player deals less / boss deals more)
+          - "hard_locked": gap > 5 (must replay unlocked stages to level up first!)
+        """
+        idx = max(0, min(len(SHOWDOWN_STAGES) - 1, int(stage_idx)))
+        if idx > self.max_unlocked_stage_idx:
+            st = SHOWDOWN_STAGES[idx]
+            return ("floor_locked", max(0, st.req_level - self.player_level), 1.0, 1.0)
+        req = SHOWDOWN_STAGES[idx].req_level
+        gap = req - self.player_level
+        if gap <= 0:
+            return ("ok", 0, 1.0, 1.0)
+        if gap <= LEVEL_SOFT_GAP_MAX:
+            p1_m = max(0.60, 1.0 - 0.07 * gap)
+            boss_m = 1.0 + 0.09 * gap
+            return ("suppressed", gap, round(p1_m, 3), round(boss_m, 3))
+        return ("hard_locked", gap, 0.55, 1.55)
+
+    def can_enter_stage(self, stage_idx: int) -> bool:
+        status, _, _, _ = self.check_stage_access(stage_idx)
+        return status in ("ok", "suppressed")
+
+    def unlock_next_stage(self) -> None:
+        if self.stage_idx + 1 < len(SHOWDOWN_STAGES):
+            self.max_unlocked_stage_idx = max(self.max_unlocked_stage_idx, self.stage_idx + 1)
+
+    def award_battle_xp(self, stats: RoundStats, won: bool, stage_idx: Optional[int] = None) -> Tuple[int, int]:
+        """Compute and grant combat XP (rewarding skill & replay grind even on losses!)."""
+        s_idx = self.stage_idx if stage_idx is None else stage_idx
+        base = (135 + s_idx * 45) if won else (55 + s_idx * 18)
+        skill_xp = (
+            stats.parry_successes[0] * 28
+            + stats.feint_baits[0] * 26
+            + stats.execution_hits[0] * 35
+            + stats.aegis_breaks[0] * 30
+            + stats.shrines_claimed[0] * 18
+            + int(stats.damage_dealt[0] * 0.08)
+        )
+        gained = max(35, int(base + skill_xp))
+        self.last_xp_gained = gained
+        leveled = 0
+        self.player_xp += gained
+        while self.player_level < MAX_PLAYER_LEVEL and self.player_xp >= xp_needed_for_level(self.player_level):
+            self.player_xp -= xp_needed_for_level(self.player_level)
+            self.player_level += 1
+            leveled += 1
+        if self.player_level >= MAX_PLAYER_LEVEL:
+            self.player_xp = 0
+        self.last_leveled_up = leveled
+        self.save_progress()
+        return gained, leveled
+
     def record_stage_clear(
         self,
         stats: RoundStats,
         gru_style_probs: Optional[Sequence[float]] = None,
     ) -> None:
-        """Fold the cleared stage's player telemetry into cross-stage boss scouting memory."""
+        """Fold cleared stage telemetry into boss scouting memory, unlock next stage & award XP."""
         self.habit_profile.ingest_round(stats, gru_style_probs=gru_style_probs, player_id=0)
+        self.unlock_next_stage()
+        self.award_battle_xp(stats, won=True, stage_idx=self.stage_idx)
 
     def roll_souljade_choices(self, k: int = 3) -> List[SouljadeSpec]:
         pool = [j for j in SOULJADE_CATALOG if j.jade_id not in self.owned_jades]
@@ -204,9 +365,16 @@ class ShowdownCampaign:
         self.current_choices = []
         if self.stage_idx + 1 >= len(SHOWDOWN_STAGES):
             self.completed = True
+            self.save_progress()
             return None
-        self.stage_idx += 1
-        return self.current_stage
+        nxt = self.stage_idx + 1
+        if self.can_enter_stage(nxt):
+            self.stage_idx = nxt
+            self.save_progress()
+            return self.current_stage
+        # Hard-locked by level gate (>5 levels short): stay on Showdown Hub to grind!
+        self.save_progress()
+        return None
 
 
 @dataclass(frozen=True)
@@ -221,29 +389,29 @@ class DojoStepSpec:
 DOJO_STEPS: Tuple[DojoStepSpec, ...] = (
     DojoStepSpec(
         step_num=1,
-        title="试招 1/4 · 真·蓝霸体顶白刀",
-        hint="长按【左键 / J】蓄出靛蓝光圈，顶着木人白刀不吃硬直并释放蓝斩命中！",
+        title="第一步 · 真蓝霸体顶平 A",
+        hint="长按【左键】蓄力 0.08s 亮起蓝光，顶住对手白刀后松手释放蓝斩！（可按 Tab 跳过）",
         bot_preset="white_rush",
         target_count=1,
     ),
     DojoStepSpec(
         step_num=2,
-        title="试招 2/4 · 红光振刀 + 处决",
-        hint="看木人脚下蓝圈蓄满出斩时按【右键 / K】振刀缴械，再按【左键】处决！",
+        title="第二步 · 红光振刀破罡处决",
+        hint="等对手蓄力亮蓝释放瞬间按【右键】振刀破罡，出现提示后立刻按【左键】处决！",
         bot_preset="dojo_blue",
         target_count=1,
     ),
     DojoStepSpec(
         step_num=3,
-        title="试招 3/4 · 蓄转闪骗振",
-        hint="长按【左键】引出木人红光，立刻按【空格】闪避取消蓄力（蓄转闪）骗振！",
+        title="第三步 · 蓄转闪骗振",
+        hint="长按【左键】蓄力引诱对手出红振，立刻按【空格】取消蓄力（蓄转闪）骗出空振！",
         bot_preset="dojo_parry",
         target_count=1,
     ),
     DojoStepSpec(
         step_num=4,
-        title="试招 4/4 · 二段 Q 飞索 + 进楼/打药",
-        hint="按【Q】显出射程圈后【左键】点石柱/木人飞过去，或进北门上 1F / 按【C】凝血回春！",
+        title="第四步 · 二段飞索瞄准与打药",
+        hint="按【Q】亮起射程圆环后【左键】发射飞索，或按【C】完成一次凝血回春！",
         bot_preset="novice",
         target_count=1,
     ),
@@ -251,16 +419,16 @@ DOJO_STEPS: Tuple[DojoStepSpec, ...] = (
 
 
 class DojoTutorial:
-    """Interactive 4-step guided hands-on combat tutorial."""
+    """Interactive 4-step speedrun dojo covering core Naraka katana mechanics."""
 
     def __init__(self) -> None:
         self.step_idx: int = 0
-        self.step_hits: int = 0
+        self.progress: int = 0
         self.completed: bool = False
 
     def reset(self) -> DojoStepSpec:
         self.step_idx = 0
-        self.step_hits = 0
+        self.progress = 0
         self.completed = False
         return self.current_step
 
@@ -271,56 +439,37 @@ class DojoTutorial:
 
     def get_progress_label(self) -> str:
         if self.completed:
-            return "全部通关！按 [M] 返回主页挑战征神之路或论剑台"
-        s = self.current_step
-        return f"进度 {self.step_hits}/{s.target_count}  (按 [Tab] 跳过本步)"
+            return "4/4 全部达成"
+        return f"第 {self.step_idx + 1}/4 步 · ({self.progress}/{self.current_step.target_count})"
 
     def skip_step(self) -> bool:
         if self.step_idx + 1 >= len(DOJO_STEPS):
             self.completed = True
             return True
         self.step_idx += 1
-        self.step_hits = 0
+        self.progress = 0
         return False
 
     def observe_events(self, events: Sequence[CombatEvent]) -> bool:
-        """Process P1 combat events; returns True when advancing to a new step."""
         if self.completed:
             return False
-        s = self.current_step
-        progressed = False
+        hit = False
+        s = self.current_step.step_num
         for ev in events:
-            et = ev.event_type
-            if s.step_num == 1:
-                if (et == EventType.BLUE_ARMOR_ABSORB and ev.actor_id == 0) or (
-                    et == EventType.BLUE_HIT and ev.actor_id == 0
-                ):
-                    progressed = True
-            elif s.step_num == 2:
-                if et in (EventType.PARRY_SUCCESS, EventType.EXECUTION_HIT) and ev.actor_id == 0:
-                    progressed = True
-            elif s.step_num == 3:
-                if et in (EventType.FEINT_BAIT_SUCCESS, EventType.CHARGE_DODGE_CANCEL) and ev.actor_id == 0:
-                    progressed = True
-            elif s.step_num == 4:
-                if (
-                    et
-                    in (
-                        EventType.GRAPPLE_HIT_PILLAR,
-                        EventType.GRAPPLE_HIT_ENEMY,
-                        EventType.FLOOR_CHANGE,
-                        EventType.HEAL_COMPLETE,
-                    )
-                    and ev.actor_id == 0
-                ):
-                    progressed = True
-        if progressed:
-            self.step_hits += 1
-            if self.step_hits >= s.target_count:
-                if self.step_idx + 1 >= len(DOJO_STEPS):
-                    self.completed = True
-                else:
-                    self.step_idx += 1
-                    self.step_hits = 0
-                return True
+            if ev.actor_id != 0:
+                continue
+            if s == 1 and ev.event_type in (EventType.BLUE_ARMOR_ABSORB, EventType.BLUE_HIT):
+                hit = True
+            elif s == 2 and ev.event_type in (EventType.PARRY_SUCCESS, EventType.EXECUTION_HIT, EventType.AEGIS_BROKEN):
+                hit = True
+            elif s == 3 and ev.event_type in (EventType.FEINT_BAIT_SUCCESS, EventType.CHARGE_DODGE_CANCEL):
+                hit = True
+            elif s == 4 and ev.event_type in (EventType.GRAPPLE_HIT_ENEMY, EventType.GRAPPLE_HIT_PILLAR, EventType.HEAL_COMPLETE):
+                hit = True
+        if not hit:
+            return False
+        self.progress += 1
+        if self.progress >= self.current_step.target_count:
+            self.skip_step()
+            return True
         return False

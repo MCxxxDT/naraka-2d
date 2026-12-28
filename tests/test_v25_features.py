@@ -190,7 +190,7 @@ def test_six_stage_showdown_victory_flow_and_dda_reset() -> None:
     app.start_showdown_mode()
     assert app.showdown.total_stages == 6
 
-    # Clear stages 1..5
+    # Clear stages 1..5 (stepping victory settle delay & Souljade anti-misclick lock)
     for idx in range(5):
         assert app.showdown.current_stage.stage_index == idx + 1
         app.engine.stats.white_hits[0] = 6
@@ -199,8 +199,15 @@ def test_six_stage_showdown_victory_flow_and_dda_reset() -> None:
         app.engine._check_round_end([])
         app._arena = app.engine.get_snapshot()
         app.step_frame(events=[])
+        assert app.screen_state == ScreenState.IN_GAME and app._stage_clear_delay > 0
+        for _ in range(app._stage_clear_delay + 2):
+            app.step_frame(events=[])
         assert app.screen_state == ScreenState.SOULJADE_PICK
         assert app.showdown.habit_profile.rounds_observed == idx + 1
+        # Keep player within soft-gate range to verify full 6-stage ascent
+        app.showdown.player_level = max(app.showdown.player_level, SHOWDOWN_STAGES[idx + 1].req_level - 2)
+        for _ in range(44):
+            app.step_frame(events=[])
         app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1)])
         assert app.screen_state == ScreenState.IN_GAME
 
@@ -287,7 +294,7 @@ def test_zero_pygame_import_in_core_engine_ai_coach_and_lazy_audio() -> None:
         "import blade_mind.core, blade_mind.engine, blade_mind.ai, blade_mind.coach; "
         "from blade_mind.client.audio import _recipes; "
         "assert 'pygame' not in sys.modules, 'pygame leaked!'; "
-        "assert len(_recipes()) == 31, f'Expected 31 SFX, got {len(_recipes())}'"
+        "assert len(_recipes()) == 32, f'Expected 32 SFX, got {len(_recipes())}'"
     )
     res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr

@@ -89,6 +89,7 @@ class ScreenState(IntEnum):
     IN_GAME = 4
     PAUSE = 5
     SOULJADE_PICK = 6
+    SHOWDOWN_HUB = 7
 
 
 class PlayerStyle(IntEnum):
@@ -134,6 +135,7 @@ class EventType(IntEnum):
     SOUL_BLOOM_PICKUP = 28
     AEGIS_BROKEN = 29
     SHRINE_PICKUP = 30
+    CHUANG_BU = 31
 
 
 @dataclass(frozen=True)
@@ -241,6 +243,13 @@ class FighterSnapshot:
     post_grapple_blue_ticks: int = 0
     souljades: Tuple[str, ...] = ()
     shrine_ticks: int = 0
+    # v3.0 hero / weapon / status effects
+    hero_id: str = "ning_hongye"
+    weapon_id: str = "hengdao"
+    chill_ticks: int = 0
+    burn_ticks: int = 0
+    silence_ticks: int = 0
+    chuangbu_cd: int = 0
 
 
 @dataclass(frozen=True)
@@ -276,6 +285,7 @@ class ArenaSnapshot:
     multi_floor_enabled: bool = True
     blooms: Tuple[SoulBloomSnapshot, ...] = ()
     shrines: Tuple[BladeShrineSnapshot, ...] = ()
+    max_unlocked_floor: int = 5
 
 
 @dataclass
@@ -373,3 +383,12 @@ class TelemetrySnapshot:
     dojo_progress: str = ""
     active_keys: Tuple[str, ...] = ()
     ready_ticks: int = 0
+    # v3.0 hero / weapon / Showdown level telemetry
+    hero_name: str = "宁红夜"
+    weapon_name: str = "横刀"
+    player_level: int = 1
+    player_xp: int = 0
+    next_level_xp: int = 120
+    stage_req_level: int = 1
+    level_suppression_gap: int = 0
+    stage_clear_delay: int = 0

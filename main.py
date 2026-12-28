@@ -26,6 +26,7 @@ from blade_mind.core.config import (
     WINDOW_WIDTH,
 )
 from blade_mind.core.features import BaseAgent
+from blade_mind.core.heroes import DEFAULT_HERO_ID, get_hero_spec
 from blade_mind.core.types import (
     ActionCommand,
     AIMode,
@@ -37,6 +38,7 @@ from blade_mind.core.types import (
     ScreenState,
     TelemetrySnapshot,
 )
+from blade_mind.core.weapons import DEFAULT_WEAPON_ID, get_weapon_spec
 from blade_mind.core.world_map import NUM_FLOORS
 from blade_mind.engine import CombatEngine, DojoTutorial, ShowdownCampaign
 from blade_mind.engine.showdown import SHOWDOWN_STAGES
@@ -48,6 +50,8 @@ AI_MODE_LABELS: Dict[AIMode, str] = {
 }
 
 ROUND_READY_GRACE_TICKS: int = 40  # ~0.67s human readiness grace
+STAGE_CLEAR_DELAY_TICKS: int = 96  # ~1.6s dramatic slow-mo victory beat before Souljade pick
+SOULJADE_LOCK_TICKS: int = 42      # ~0.7s input grace lock inside Souljade screen
 
 
 class GameApp:
@@ -75,7 +79,7 @@ class GameApp:
         pygame.init()
         self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
         if not headless:
-            pygame.display.set_caption("永劫无间2D · BLADE-MIND v2.5  (200ms 公平太刀博弈 AI)")
+            pygame.display.set_caption("永劫无间2D · BLADE-MIND v3.0  (200ms 公平武侠博弈 AI)")
             try:
                 pygame.key.stop_text_input()
             except pygame.error:
@@ -112,11 +116,18 @@ class GameApp:
         self.screens.setup_dda = dda_enabled
         self.screens.setup_spectator = spectator
 
-        # Showdown campaign & Dojo tutorial controllers
-        self.showdown = ShowdownCampaign(seed=seed or 2026)
+        # Showdown campaign & Dojo tutorial controllers (save locally when interactive!)
+        self.showdown = ShowdownCampaign(seed=seed or 2026, save_path=None if headless else "reports/showdown_save.json")
         self.dojo = DojoTutorial()
+        self.player_hero_id: str = self.showdown.selected_hero_id or DEFAULT_HERO_ID
+        self.player_weapon_id: str = self.showdown.selected_weapon_id or DEFAULT_WEAPON_ID
+        self.screens.setup_hero_id = self.player_hero_id
+        self.screens.setup_weapon_id = self.player_weapon_id
         self._cleared_stage_title: str = ""
         self._next_stage_title: str = ""
+        self._stage_clear_delay: int = 0
+        self._defeat_xp_awarded: bool = False
+        self._current_suppression_gap: int = 0
 
         # Opponent agent instances
         self._opponents: Dict[AIMode, BaseAgent] = {
@@ -165,9 +176,17 @@ class GameApp:
         debug: Optional[bool] = None,
         dda: Optional[bool] = None,
         spectator: Optional[bool] = None,
+        hero_id: Optional[str] = None,
+        weapon_id: Optional[str] = None,
     ) -> None:
         self.game_mode = GameMode.DUEL_1V1
         self._custom_opponent = None
+        if hero_id is not None:
+            self.player_hero_id = hero_id
+            self.screens.setup_hero_id = hero_id
+        if weapon_id is not None:
+            self.player_weapon_id = weapon_id
+            self.screens.setup_weapon_id = weapon_id
         if ai_mode is not None:
             self.ai_mode = ai_mode
         if start_floor is not None:
@@ -189,11 +208,13 @@ class GameApp:
         self.screen_state = ScreenState.IN_GAME
         self.restart_match()
 
-    def start_showdown_mode(self) -> None:
+    def start_showdown_mode(self, keep_level: bool = False) -> None:
         self.game_mode = GameMode.SHOWDOWN_PVE
         self.spectator_mode = False
         self.slow_motion = self.screens.default_slowmo
-        self.showdown.reset()
+        self.showdown.reset(keep_level=keep_level)
+        self.showdown.selected_hero_id = self.player_hero_id
+        self.showdown.selected_weapon_id = self.player_weapon_id
         fair = self._opponents[AIMode.FAIR_200MS_PPO]
         if isinstance(fair, Fair200msPPOAgent):
             fair.set_habit_profile(self.showdown.habit_profile)
@@ -201,9 +222,25 @@ class GameApp:
         self._load_showdown_stage()
         self.screen_state = ScreenState.IN_GAME
 
+    def start_showdown_stage(self, stage_idx: int) -> bool:
+        target = self.showdown.stage_idx if stage_idx < 0 else stage_idx
+        if not self.showdown.can_enter_stage(target):
+            return False
+        self.game_mode = GameMode.SHOWDOWN_PVE
+        self.spectator_mode = False
+        self.slow_motion = self.screens.default_slowmo
+        self.showdown.stage_idx = target
+        self.showdown.selected_hero_id = self.player_hero_id
+        self.showdown.selected_weapon_id = self.player_weapon_id
+        self._load_showdown_stage()
+        self.screen_state = ScreenState.IN_GAME
+        return True
+
     def _load_showdown_stage(self) -> None:
         st = self.showdown.current_stage
         self._start_floor = st.floor_id
+        _status, gap, p1_supp, boss_supp = self.showdown.check_stage_access(self.showdown.stage_idx)
+        self._current_suppression_gap = gap if _status == "suppressed" else 0
         if st.ai_preset == "ppo":
             self.ai_mode = AIMode.FAIR_200MS_PPO
             self._custom_opponent = None
@@ -225,8 +262,18 @@ class GameApp:
             p1_souljades=self.showdown.owned_jades,
             boss_aegis=st.boss_aegis,
             boss_hp=st.boss_hp,
+            max_unlocked_floor=self.showdown.max_unlocked_floor,
+            p1_hero=self.player_hero_id,
+            p1_weapon=self.player_weapon_id,
+            p2_hero=st.boss_hero_id,
+            p2_weapon=st.boss_weapon_id,
+            p1_max_hp=self.showdown.player_level_max_hp,
+            p1_dmg_mult=self.showdown.player_level_dmg_mult * p1_supp,
+            p2_dmg_mult=boss_supp,
         )
         self._round_pause_ticks = 0
+        self._stage_clear_delay = 0
+        self._defeat_xp_awarded = False
         self._ready_ticks = 0 if self.headless else ROUND_READY_GRACE_TICKS
         self._review_requested_for_match = False
         self._latest_review = None
@@ -251,8 +298,12 @@ class GameApp:
             start_floor=0,
             multi_floor=True,
             boss_aegis=200.0 if step.step_num == 2 else 0.0,
+            p1_hero=self.player_hero_id,
+            p1_weapon=self.player_weapon_id,
         )
         self._ready_ticks = 20 if not self.headless else 0
+        self._stage_clear_delay = 0
+        self._defeat_xp_awarded = False
         self._review_requested_for_match = False
         self._latest_review = None
         self._reset_agents_for_round()
@@ -279,8 +330,13 @@ class GameApp:
             single_round=False,
             start_floor=self._start_floor,
             multi_floor=True,
+            p1_hero=self.player_hero_id,
+            p1_weapon=self.player_weapon_id,
         )
+        self._current_suppression_gap = 0
         self._round_pause_ticks = 0
+        self._stage_clear_delay = 0
+        self._defeat_xp_awarded = False
         self._ready_ticks = 0 if (self.headless or self.spectator_mode) else ROUND_READY_GRACE_TICKS
         self._review_requested_for_match = False
         self._latest_review = None
@@ -390,6 +446,14 @@ class GameApp:
             dojo_progress=self.dojo.get_progress_label() if self.game_mode == GameMode.DOJO_TUTORIAL else "",
             active_keys=self.input_handler.get_active_key_labels(),
             ready_ticks=self._ready_ticks,
+            hero_name=get_hero_spec(self.player_hero_id).name,
+            weapon_name=get_weapon_spec(self.player_weapon_id).name,
+            player_level=self.showdown.player_level,
+            player_xp=self.showdown.player_xp,
+            next_level_xp=self.showdown.next_level_xp,
+            stage_req_level=self.showdown.current_stage.req_level if self.game_mode == GameMode.SHOWDOWN_PVE else 1,
+            level_suppression_gap=self._current_suppression_gap if self.game_mode == GameMode.SHOWDOWN_PVE else 0,
+            stage_clear_delay=self._stage_clear_delay,
         )
 
     # ------------------------------------------------------------------
@@ -400,6 +464,25 @@ class GameApp:
             self.sound.play("ui_click")
         if act_name == "quit":
             self._running = False
+        elif act_name == "open_showdown_hub":
+            self._prev_screen = self.screen_state
+            self.screen_state = ScreenState.SHOWDOWN_HUB
+        elif act_name == "select_hero":
+            hid = str(payload.get("hero_id", DEFAULT_HERO_ID))
+            self.player_hero_id = hid
+            self.showdown.selected_hero_id = hid
+            self.screens.setup_hero_id = hid
+            self.showdown.save_progress()
+        elif act_name == "select_weapon":
+            wid = str(payload.get("weapon_id", DEFAULT_WEAPON_ID))
+            self.player_weapon_id = wid
+            self.showdown.selected_weapon_id = wid
+            self.screens.setup_weapon_id = wid
+            self.showdown.save_progress()
+        elif act_name == "launch_showdown_stage":
+            idx = int(payload.get("stage_idx", -1))
+            if not self.start_showdown_stage(idx):
+                self.screen_state = ScreenState.SHOWDOWN_HUB
         elif act_name == "start_showdown":
             self.start_showdown_mode()
         elif act_name == "open_duel_setup":
@@ -412,6 +495,8 @@ class GameApp:
                 debug=payload.get("debug"),
                 dda=payload.get("dda"),
                 spectator=payload.get("spectator"),
+                hero_id=payload.get("hero_id"),
+                weapon_id=payload.get("weapon_id"),
             )
         elif act_name == "start_dojo":
             self.start_dojo_mode()
@@ -446,8 +531,11 @@ class GameApp:
             if nxt is not None:
                 self._load_showdown_stage()
                 self.screen_state = ScreenState.IN_GAME
-            else:
+            elif self.showdown.completed:
                 self.screen_state = ScreenState.MAIN_MENU
+            else:
+                # Hard-locked by level gate (>5 levels short): return to Showdown Hub to grind XP!
+                self.screen_state = ScreenState.SHOWDOWN_HUB
 
     def step_frame(self, events: Optional[List[pygame.event.Event]] = None) -> ArenaSnapshot:
         if events is None:
@@ -472,6 +560,11 @@ class GameApp:
                     if self.game_mode == GameMode.SHOWDOWN_PVE and self.showdown.habit_profile.rounds_observed > 0
                     else ""
                 ),
+                showdown_campaign=self.showdown,
+                selected_hero_id=self.player_hero_id,
+                selected_weapon_id=self.player_weapon_id,
+                xp_gained=self.showdown.last_xp_gained,
+                leveled_up=self.showdown.last_leveled_up,
             )
             ma = self.screens.handle_events(
                 self.screen_state,
@@ -547,12 +640,28 @@ class GameApp:
             self._sim_accumulator -= 1.0
 
             if self._arena.match_over:
-                # Showdown progression: record cleared stage habits & open Souljade 3-pick screen!
+                # Showdown progression: dramatic settle delay (~1.6s) before Souljade 3-pick screen!
                 if (
                     self.game_mode == GameMode.SHOWDOWN_PVE
                     and self._arena.match_winner == 0
                     and self.showdown.stage_idx + 1 < self.showdown.total_stages
                 ):
+                    if self._stage_clear_delay <= 0:
+                        self._stage_clear_delay = STAGE_CLEAR_DELAY_TICKS
+                        # Render first victory settle frame immediately
+                        telemetry = self._build_telemetry()
+                        self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen)
+                        if not self.headless:
+                            pygame.display.flip()
+                        return self._arena
+                    self._stage_clear_delay -= 1
+                    if self._stage_clear_delay > 0:
+                        telemetry = self._build_telemetry()
+                        self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen)
+                        if not self.headless:
+                            pygame.display.flip()
+                        return self._arena
+
                     st = self.showdown.current_stage
                     nxt_stage = self.showdown.stage_idx + 1
                     opp = self.current_opponent
@@ -566,8 +675,21 @@ class GameApp:
                         f"{SHOWDOWN_STAGES[nxt_stage].boss_name}"
                     )
                     self.showdown.roll_souljade_choices(3)
+                    self.screens.begin_souljade_pick(SOULJADE_LOCK_TICKS)
+                    self.input_handler.reset()
                     self.screen_state = ScreenState.SOULJADE_PICK
                     return self._arena
+
+                if self.game_mode == GameMode.SHOWDOWN_PVE and self._arena.match_winner != 0 and not self._defeat_xp_awarded:
+                    self._defeat_xp_awarded = True
+                    self.showdown.award_battle_xp(self.engine.stats, won=False, stage_idx=self.showdown.stage_idx)
+                elif self.game_mode == GameMode.SHOWDOWN_PVE and self._arena.match_winner == 0 and not self._defeat_xp_awarded:
+                    # Final Stage 6 victory XP & save
+                    self._defeat_xp_awarded = True
+                    self.showdown.record_stage_clear(
+                        self.engine.stats,
+                        gru_style_probs=self.current_opponent.get_style_probs() if isinstance(self.current_opponent, Fair200msPPOAgent) else None,
+                    )
 
                 if not self._review_requested_for_match:
                     self._review_requested_for_match = True
@@ -636,7 +758,7 @@ class GameApp:
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="太刀论剑 · BLADE-MIND v2.5")
+    parser = argparse.ArgumentParser(description="永劫无间2D · BLADE-MIND v3.0")
     parser.add_argument("--mode", choices=("menu", "duel", "showdown", "dojo"), default="menu")
     parser.add_argument("--ai", choices=("fsm", "cheat", "ppo"), default="ppo")
     parser.add_argument("--floor", type=int, choices=tuple(range(NUM_FLOORS)), default=0)

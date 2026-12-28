@@ -59,6 +59,8 @@ from blade_mind.core.config import (
     resolve_project_path,
 )
 from blade_mind.core.features import line_intersects_any_pillar
+from blade_mind.core.heroes import DEFAULT_HERO_ID, get_hero_spec
+from blade_mind.core.weapons import DEFAULT_WEAPON_ID, get_weapon_spec
 from blade_mind.core.types import (
     AIMode,
     ArenaSnapshot,
@@ -893,6 +895,112 @@ MINIMAP_W = 144
 MINIMAP_H = 104
 DRAWER_W = PANEL_WIDTH  # 320px translucent sliding AI-telemetry drawer
 
+_PORTRAIT_RAW_CACHE: Dict[str, pygame.Surface] = {}
+_PORTRAIT_CIRCLE_CACHE: Dict[Tuple[str, int, Tuple[int, int, int]], pygame.Surface] = {}
+
+
+def _build_gu_qinghan_portrait(size: int = 256) -> pygame.Surface:
+    """Cohesive painted obsidian-and-frost emblem portrait for 顾清寒 (offline fallback)."""
+    s = pygame.Surface((size, size))
+    hs = get_hero_spec("gu_qinghan")
+    # Glacial twilight vertical gradient
+    for y in range(size):
+        t = y / max(1, size - 1)
+        r = int(12 + 18 * t)
+        g = int(24 + 42 * t)
+        b = int(46 + 56 * t)
+        pygame.draw.line(s, (r, g, b), (0, y), (size, y))
+    cx, cy = size // 2, size // 2
+    # Soft moonlit frost halo
+    halo = pygame.Surface((size, size), pygame.SRCALPHA)
+    for rad in range(112, 16, -8):
+        u = 1.0 - rad / 112.0
+        pygame.draw.circle(halo, (132, 224, 248, int(20 * (u ** 1.4))), (cx, cy - 10), rad)
+    s.blit(halo, (0, 0))
+    # Subtle snowflake / glacial lotus geometry behind figure
+    for k in range(6):
+        a = k * math.pi / 3.0 - math.pi / 2.0
+        p1 = (cx + math.cos(a) * 96, cy - 6 + math.sin(a) * 96)
+        pygame.draw.line(s, (112, 198, 228), (cx, cy - 6), p1, 2)
+        for off in (-0.32, 0.32):
+            bx = cx + math.cos(a) * 58
+            by = cy - 6 + math.sin(a) * 58
+            pygame.draw.line(s, (148, 226, 248), (bx, by), (bx + math.cos(a + off) * 24, by + math.sin(a + off) * 24), 2)
+    # Stylized wuxia bust silhouette in glacial silk
+    shoulders = [
+        (cx - 88, size), (cx - 64, cy + 40), (cx - 26, cy + 20),
+        (cx + 26, cy + 20), (cx + 64, cy + 40), (cx + 88, size),
+    ]
+    pygame.draw.polygon(s, (196, 218, 234), shoulders)
+    pygame.draw.polygon(s, (68, 152, 188), [(cx - 56, size), (cx - 22, cy + 28), (cx, cy + 68), (cx + 22, cy + 28), (cx + 56, size)])
+    pygame.draw.line(s, (238, 248, 255), (cx - 26, cy + 24), (cx, cy + 72), 4)
+    pygame.draw.line(s, (238, 248, 255), (cx + 26, cy + 24), (cx, cy + 72), 4)
+    # Dark indigo hair sweep + face + crescent ice tiara
+    pygame.draw.ellipse(s, (18, 24, 38), (cx - 46, cy - 68, 92, 120))
+    pygame.draw.polygon(s, (18, 24, 38), [(cx - 44, cy - 10), (cx - 58, cy + 56), (cx - 26, cy + 36)])
+    pygame.draw.polygon(s, (18, 24, 38), [(cx + 44, cy - 10), (cx + 58, cy + 56), (cx + 26, cy + 36)])
+    pygame.draw.ellipse(s, hs.skin_color, (cx - 25, cy - 42, 50, 62))
+    # Subtle serene brows/eyes + cool blue silk collar shimmer
+    pygame.draw.line(s, (24, 32, 48), (cx - 15, cy - 14), (cx - 5, cy - 12), 2)
+    pygame.draw.line(s, (24, 32, 48), (cx + 5, cy - 12), (cx + 15, cy - 14), 2)
+    pygame.draw.circle(s, (78, 178, 214), (cx - 10, cy - 9), 2)
+    pygame.draw.circle(s, (78, 178, 214), (cx + 10, cy - 9), 2)
+    pygame.draw.line(s, (186, 86, 92), (cx - 6, cy + 8), (cx + 6, cy + 8), 2)
+    # Crescent ice-jade crown
+    crown = [(cx - 22, cy - 44), (cx - 12, cy - 64), (cx, cy - 52), (cx + 12, cy - 64), (cx + 22, cy - 44)]
+    pygame.draw.lines(s, (164, 242, 255), False, crown, 3)
+    pygame.draw.polygon(s, (206, 250, 255), [(cx, cy - 72), (cx + 6, cy - 58), (cx, cy - 46), (cx - 6, cy - 58)])
+    return s
+
+
+def get_hero_portrait_raw(hero_id: str) -> pygame.Surface:
+    img = _PORTRAIT_RAW_CACHE.get(hero_id)
+    if img is not None:
+        return img
+    hs = get_hero_spec(hero_id)
+    p = resolve_project_path(hs.portrait_rel)
+    if p.is_file():
+        try:
+            loaded = pygame.image.load(str(p))
+            if pygame.display.get_surface() is not None:
+                loaded = loaded.convert()
+            _PORTRAIT_RAW_CACHE[hero_id] = loaded
+            return loaded
+        except pygame.error:
+            pass
+    built = _build_gu_qinghan_portrait(256)
+    _PORTRAIT_RAW_CACHE[hero_id] = built
+    return built
+
+
+def draw_hero_portrait(
+    surf: pygame.Surface,
+    hero_id: str,
+    center: Tuple[int, int],
+    size: int = 44,
+    ring_color: Optional[Color] = None,
+) -> pygame.Rect:
+    hs = get_hero_spec(hero_id)
+    rc = tuple(ring_color or hs.accent_color)
+    key = (hero_id, int(size), rc)
+    badge = _PORTRAIT_CIRCLE_CACHE.get(key)
+    if badge is None:
+        sz = int(size)
+        badge = pygame.Surface((sz + 4, sz + 4), pygame.SRCALPHA)
+        raw = get_hero_portrait_raw(hero_id)
+        scaled = pygame.transform.smoothscale(raw, (sz, sz))
+        mask = pygame.Surface((sz, sz), pygame.SRCALPHA)
+        pygame.draw.circle(mask, (255, 255, 255, 255), (sz // 2, sz // 2), sz // 2)
+        scaled_a = scaled.convert_alpha()
+        scaled_a.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        pygame.draw.circle(badge, (10, 12, 18, 220), (sz // 2 + 2, sz // 2 + 2), sz // 2 + 2)
+        badge.blit(scaled_a, (2, 2))
+        pygame.draw.circle(badge, (*rc, 235), (sz // 2 + 2, sz // 2 + 2), sz // 2 + 1, 2)
+        _PORTRAIT_CIRCLE_CACHE[key] = badge
+    r = badge.get_rect(center=(int(center[0]), int(center[1])))
+    surf.blit(badge, r)
+    return r
+
 
 class InkRenderer:
     """Draws one full 1280x720 dark-dusk cinematic frame per ``render()`` call."""
@@ -1188,13 +1296,32 @@ class InkRenderer:
             sx, sy = p.x - cx, p.y - cy
             if sx < -80 or sx > WINDOW_WIDTH + 80 or sy < -80 or sy > WINDOW_HEIGHT + 80:
                 continue
+            rad = int(p.radius)
+            is_locked = p.target_floor > arena.max_unlocked_floor
+            if is_locked:
+                # Sealed bronze-iron gate for progressive Showdown floor locking
+                pygame.draw.circle(self.under, (26, 22, 24, 186), (int(sx), int(sy)), rad)
+                pygame.draw.circle(self.under, (156, 114, 78, 235), (int(sx), int(sy)), rad, 3)
+                d = int(rad * 0.56)
+                pygame.draw.line(self.under, (164, 114, 78, 220), (int(sx - d), int(sy - d)), (int(sx + d), int(sy + d)), 3)
+                pygame.draw.line(self.under, (164, 114, 78, 220), (int(sx - d), int(sy + d)), (int(sx + d), int(sy - d)), 3)
+                # Center padlock emblem
+                pygame.draw.rect(self.under, (218, 168, 96, 245), (int(sx - 6), int(sy - 2), 12, 10), border_radius=2)
+                pygame.draw.arc(self.under, (218, 168, 96, 245), (int(sx - 5), int(sy - 9), 10, 10), 0, math.pi, 2)
+                tag = f"未解锁 · 第 {p.target_floor + 1} 关开启"
+                tw = get_font(11, "ui", True).size(tag)[0] + 14
+                pill_y = sy + rad + 16 if sy < 190 else sy - rad - 14
+                pr = pygame.Rect(int(sx - tw // 2), int(pill_y - 10), tw, 20)
+                pygame.draw.rect(surf, (18, 16, 20, 228), pr, border_radius=3)
+                pygame.draw.rect(surf, (164, 118, 76), pr, 1, border_radius=3)
+                self.text(surf, tag, 11, (238, 194, 138), pr.center, "center", "ui", True)
+                continue
             leads_to_opp = (opp_floor != p1_floor) and (
                 p.target_floor == opp_floor
                 or (opp_floor > p1_floor and p.target_floor > p1_floor)
                 or (opp_floor < p1_floor and p.target_floor < p1_floor)
             )
             col = C["red_parry"] if leads_to_opp else C["portal_gold"]
-            rad = int(p.radius)
             pygame.draw.circle(self.under, (*col, int(36 + 26 * pulse)), (int(sx), int(sy)), rad)
             pygame.draw.circle(self.under, (*col, 220), (int(sx), int(sy)), rad, 2)
             tag = f"敌方在此 · {p.label}" if leads_to_opp else p.label
@@ -1528,6 +1655,12 @@ class InkRenderer:
             self._ring(x, y, 10, 96, 22, C["blue_tier2"], 6, 38)
             self._sparks(x, y, 22, [C["ochre_gold"], C["blue_tier2"], (255, 248, 220)], (2.5, 8.5))
             self._call("剑意加持!", x, y - 48, C["blue_tier2"], 40, C["obsidian"], 62)
+        elif et == EventType.CHUANG_BU:
+            x, y = self._evpos(ev, arena)
+            self._ring(x, y, 10, 66, 14, C["grapple_cyan"], 4, 28)
+            self._sparks(x, y, 16, [C["grapple_cyan"], (220, 255, 255)], (3.0, 9.5), (10, 20))
+            self._call("闯步!", x, y - 54, C["grapple_cyan"], 34, C["obsidian"], 44)
+            self.shake = max(self.shake, 2.2)
 
     # ----------------------------------------------------------- ambient & FX
     def _ambient(self, arena: ArenaSnapshot) -> None:
@@ -1550,6 +1683,11 @@ class InkRenderer:
                 self.particles.append(Particle(x, y, -math.cos(a) * 2.6, -math.sin(a) * 2.6, 20, 2.6, col, "mote", 0.98))
             if f.state == FighterState.DODGE and self.frame % 2 == 0:
                 self.particles.append(Particle(f.x, f.y, -f.vx * 0.01, -f.vy * 0.01, 14, 5.0, C["dodge_gold"], "mote", 0.9))
+            if f.chill_ticks > 0 and self.frame % 5 == 0:
+                a = r.uniform(0, TAU)
+                self.particles.append(Particle(f.x + math.cos(a) * 18, f.y + math.sin(a) * 14 - 8, 0.0, -0.7, 22, 3.0, (148, 232, 255), "mote", 0.96))
+            if f.burn_ticks > 0 and self.frame % 3 == 0:
+                self.particles.append(Particle(f.x + r.uniform(-12, 12), f.y + r.uniform(-18, 6), r.uniform(-0.5, 0.5), -r.uniform(1.4, 2.8), 18, r.uniform(2.5, 4.8), r.choice(((255, 118, 42), (255, 196, 68))), "flame", 0.95))
 
     def _update_fx(self, frozen: bool) -> None:
         k = 0.12 if frozen else 1.0
@@ -1621,19 +1759,20 @@ class InkRenderer:
             surf.blit(tmp, (px - 60, py - 60))
 
     def _spec_for(self, f: FighterSnapshot):
+        ws = get_weapon_spec(f.weapon_id)
         st = f.state
         if st == FighterState.WHITE_1:
-            return WHITE_1, 1, C["white_blade"]
+            return ws.white_1, 1, C["white_blade"]
         if st == FighterState.WHITE_2:
-            return WHITE_2, -1, C["white_blade"]
+            return ws.white_2, -1, C["white_blade"]
         if st == FighterState.WHITE_3:
-            return WHITE_3, 1, C["blue_focus"]
+            return ws.white_3, 1, C["blue_focus"]
         if st == FighterState.BLUE_RELEASE_1:
-            return BLUE_1, 1, C["blue_focus"]
+            return ws.blue_1, 1, C["blue_focus"]
         if st == FighterState.BLUE_RELEASE_2:
-            return BLUE_2, -1, C["blue_tier2"]
+            return ws.blue_2, -1, C["blue_tier2"]
         if st == FighterState.EXECUTION:
-            return EXECUTION_SPEC, 1, C["red_parry"]
+            return ws.execution, 1, C["red_parry"]
         return None, 1, C["white_blade"]
 
     def _swing(self, f: FighterSnapshot):
@@ -1747,172 +1886,319 @@ class InkRenderer:
             for k in range(4):
                 a = k * math.pi / 2 + math.pi / 4
                 pygame.draw.line(u, (*C["red_parry"], 220), pol(x, y, a, 31), pol(x, y, a, 46), 3)
+        if f.silence_ticks > 0:
+            dashed_circle(u, (226, 62, 74, 210), (x, y), 32, 2, 16, self.frame * 0.08)
+        if f.chill_ticks > 0:
+            pygame.draw.circle(u, (124, 218, 250, 56), (int(x), int(y)), 30)
+            dashed_circle(u, (164, 236, 255, 220), (x, y), 30, 2, 12, -self.frame * 0.05)
 
     def _draw_fighter_sprite(self, f: FighterSnapshot, idx: int, debug_overlay: bool = False) -> None:
+        """Articulated 2.5D oblique wuxia character sprite tailored per hero & Chinese weapon."""
         spr = self._sprite_surf
         spr.fill((0, 0, 0, 0))
         face = f.facing
         st = f.state
-        acc = C["p1_accent"] if idx == 0 else C["p2_accent"]
-        dark_cloth = (20, 30, 44) if idx == 0 else (38, 18, 22)
-        sash_col = (224, 72, 58) if idx == 0 else C["ochre_gold"]
-        rim_col = mix(acc, (255, 240, 220), 0.42)
+        hs = get_hero_spec(f.hero_id)
+        ws = get_weapon_spec(f.weapon_id)
+        id_col = C["p1_accent"] if idx == 0 else C["p2_accent"]
         ko = st == FighterState.KO
         hidden_enemy = idx == 1 and f.in_stealth and not debug_overlay
+
+        primary = hs.primary_color
+        secondary = hs.secondary_color
+        accent = hs.accent_color
+        skin = hs.skin_color
+        if f.chill_ticks > 0:
+            primary = mix(primary, (124, 212, 248), 0.35)
+        if f.burn_ticks > 0 and (self.frame // 4) % 2 == 0:
+            primary = mix(primary, (255, 132, 46), 0.32)
         if ko:
-            acc = mix(acc, (82, 84, 92), 0.72)
+            primary = mix(primary, (64, 68, 76), 0.72)
+            accent = mix(accent, (92, 96, 108), 0.72)
         if st == FighterState.HITSTUN and (self.frame // 2) % 2 == 0:
-            acc = mix(acc, (255, 255, 255), 0.55)
-        cx = cy = SPC
+            primary = mix(primary, (255, 255, 255), 0.58)
+            secondary = mix(secondary, (255, 255, 255), 0.40)
 
-        # Contact shadow
-        pygame.draw.ellipse(spr, (4, 6, 10, 130), (cx - 26 + 3, cy - 18 + 8, 52, 36))
-
+        cx, cy = SPC, SPC
+        dir_x = 1.0 if math.cos(face) >= 0 else -1.0
         speed = math.hypot(f.vx, f.vy)
-        back = face + math.pi
-        perp = face + math.pi / 2
+        running = speed > 28.0 and st in (FighterState.MOVE, FighterState.DODGE, FighterState.GRAPPLE_PULL_ENEMY, FighterState.GRAPPLE_PULL_PILLAR)
+        crouching = st in (FighterState.CHARGING, FighterState.PARRY, FighterState.DODGE, FighterState.HEALING)
+        stride = math.sin(self.frame * 0.36 + idx * 1.4) * (10.0 if running else 1.5)
+        bob = abs(math.cos(self.frame * 0.36 + idx * 1.4)) * (2.6 if running else 0.8) if not ko else 0.0
+        crouch_y = 6.0 if crouching else (16.0 if ko else 0.0)
+        lean = dir_x * (6.0 if running or st in (FighterState.BLUE_RELEASE_1, FighterState.BLUE_RELEASE_2, FighterState.EXECUTION) else (3.0 if crouching else 0.0))
 
-        # Layered wind-blown cloak / haori hem behind fighter
-        cloak_pts = [
-            pol(cx, cy, face + 1.45, 21),
-            pol(cx, cy, back + 0.55, 26 + clamp(speed / 260.0) * 12),
-            pol(cx, cy, back + math.sin(self.frame * 0.25 + idx) * 0.14, 30 + clamp(speed / 260.0) * 16),
-            pol(cx, cy, back - 0.55, 26 + clamp(speed / 260.0) * 12),
-            pol(cx, cy, face - 1.45, 21),
-        ]
-        pygame.draw.polygon(spr, dark_cloth, cloak_pts)
-        pygame.draw.polygon(spr, mix(acc, (12, 14, 20), 0.35), cloak_pts, 2)
+        # Grounded contact shadow ellipse under boots
+        pygame.draw.ellipse(spr, (4, 6, 10, 145), (cx - 26, cy + 16, 52, 18))
 
-        # Flowing crimson / gold waist sash ribbon
-        for i in range(11):
-            d = 12 + i * 4.5
-            amp = (2.4 + i * 0.95) * (0.55 + clamp(speed / 250.0))
-            wave = math.sin(self.frame * 0.34 - i * 0.62 + idx * 2) * amp
-            px, py = pol(cx, cy, back, d)
-            px += math.cos(perp) * wave
-            py += math.sin(perp) * wave
-            rad = max(1.5, 5.2 - i * 0.38)
-            pygame.draw.circle(spr, mix(sash_col, (16, 14, 18), 0.08 * i), (int(px), int(py)), int(rad))
+        # Blue / Awakened rim glow behind figure
+        aura_col: Optional[Color] = None
+        if f.awakened_ticks > 0:
+            aura_col = C["awaken_flame"]
+        elif f.blue_armor or st == FighterState.CHARGING:
+            aura_col = C["blue_tier2"] if f.charge_tier >= 2 else C["blue_focus"]
+        elif f.shrine_ticks > 0:
+            aura_col = C["ochre_gold"]
+        if aura_col is not None and not ko:
+            pygame.draw.ellipse(spr, (*aura_col, 72), (cx - 26, cy - 38 + crouch_y * 0.5, 52, 68))
 
-        # Sculpted shoulders + rim-lit haori
-        sh = []
-        for k in range(20):
-            a = TAU * k / 20
-            ex, ey = 13.5 * math.cos(a), 25.0 * math.sin(a)
-            sh.append((cx + ex * math.cos(face) - ey * math.sin(face), cy + ex * math.sin(face) + ey * math.cos(face)))
-        pygame.draw.polygon(spr, mix(acc, dark_cloth, 0.38), sh)
-        pygame.draw.polygon(spr, rim_col, sh, 2)
-        pygame.draw.circle(spr, acc, (cx, cy), 19)
-        pygame.draw.circle(spr, mix(acc, (255, 250, 240), 0.22), (cx - 4, cy - 4), 11)
-        pygame.draw.circle(spr, (14, 16, 22), (cx, cy), 19, 2)
+        # Anchor joints
+        hip_x, hip_y = cx + lean * 0.2, cy + 4 + crouch_y - bob * 0.6
+        sh_x, sh_y = cx + lean * 0.85, cy - 18 + crouch_y - bob
+        head_x, head_y = cx + lean * 1.0, cy - 31 + crouch_y - bob
 
-        # Crisp collar V + diagonal sash
-        s0 = pol(cx, cy, face + 1.9, 17)
-        s1 = pol(cx, cy, face - 1.9, 17)
-        pygame.draw.line(spr, sash_col, s0, s1, 3)
-        c0, c1, c2 = pol(cx, cy, face - 0.62, 14), pol(cx, cy, face, 6), pol(cx, cy, face + 0.62, 14)
-        pygame.draw.lines(spr, (238, 228, 212), False, [c0, c1, c2], 2)
+        # Back wind-blown cloak / flowing silk ribbons
+        wind = math.sin(self.frame * 0.22 + idx * 2.1) * 6.0
+        rib_col = accent if f.hero_id != "gu_qinghan" else (162, 232, 248)
+        for off_y, rlen in ((0, 32), (7, 26)):
+            p0 = (sh_x - dir_x * 6, sh_y + off_y)
+            p1 = (sh_x - dir_x * (18 + clamp(speed / 240.0) * 14), sh_y + off_y + 10 + wind * 0.4)
+            p2 = (sh_x - dir_x * (rlen + clamp(speed / 200.0) * 18), sh_y + off_y + 18 + wind)
+            pygame.draw.lines(spr, rib_col, False, [p0, p1, p2], 4 if off_y == 0 else 2)
 
-        # Head: Player = topknot + vermilion ribbon; Enemy = ornate bamboo-woven straw hat (赤笠!)
-        pygame.draw.circle(spr, (20, 20, 26), (cx, cy), 8)
-        if idx == 1 and not ko:
-            hat = pygame.Rect(cx - 16, cy - 16, 32, 32)
-            pygame.draw.ellipse(spr, (196, 154, 82), hat)
-            pygame.draw.ellipse(spr, (54, 34, 24), hat, 2)
-            # Radial bamboo ribs on straw hat
-            for k in range(8):
-                a = face + TAU * k / 8
-                pygame.draw.line(spr, (112, 78, 42), (cx, cy), pol(cx, cy, a, 15), 1)
-            pygame.draw.ellipse(spr, (236, 198, 122), hat.inflate(-14, -14))
-            pygame.draw.circle(spr, C["vermilion"], (cx, cy), 4)
+        # Articulated legs & martial boots
+        boot_col = (24, 24, 30) if not ko else (54, 54, 62)
+        if ko:
+            pygame.draw.line(spr, secondary, (hip_x - dir_x * 6, hip_y + 2), (hip_x - dir_x * 24, hip_y + 8), 8)
+            pygame.draw.line(spr, secondary, (hip_x + dir_x * 6, hip_y + 4), (hip_x + dir_x * 22, hip_y + 10), 8)
         else:
-            bx, by = pol(cx, cy, back, 6.5)
-            pygame.draw.circle(spr, (20, 20, 26), (int(bx), int(by)), 4)
-            tx, ty = pol(cx, cy, back, 10)
-            pygame.draw.circle(spr, C["vermilion"], (int(tx), int(ty)), 3)
-        fx, fy = pol(cx, cy, face, 5.5)
-        pygame.draw.circle(spr, (228, 216, 196), (int(fx), int(fy)), 3)
+            l_foot = (cx - 8 - stride * 0.85, cy + 25)
+            r_foot = (cx + 8 + stride * 0.85, cy + 25)
+            pygame.draw.line(spr, secondary, (hip_x - 5, hip_y), (l_foot[0], l_foot[1] - 3), 7)
+            pygame.draw.line(spr, secondary, (hip_x + 5, hip_y), (r_foot[0], r_foot[1] - 3), 7)
+            # Boots with ankle wrap highlights
+            pygame.draw.ellipse(spr, boot_col, (l_foot[0] - 6, l_foot[1] - 4, 13, 8))
+            pygame.draw.ellipse(spr, boot_col, (r_foot[0] - 6, r_foot[1] - 4, 13, 8))
 
-        # Weapon + glowing focus aura
+        # Flowing layered hanfu lower skirt / coat tail
+        hem_pts = [
+            (hip_x - 12, hip_y - 2),
+            (hip_x + 12, hip_y - 2),
+            (hip_x + 17 - dir_x * (4 if running else 0), hip_y + 17 - crouch_y * 0.35),
+            (hip_x + dir_x * -18 - wind * 0.25, hip_y + 18 - crouch_y * 0.35),
+        ]
+        if f.hero_id == "gu_qinghan":
+            pygame.draw.polygon(spr, (206, 224, 240), hem_pts)
+            pygame.draw.polygon(spr, primary, [(hip_x - 8, hip_y), (hip_x + 8, hip_y), (hip_x + 5, hip_y + 16), (hip_x - 5, hip_y + 16)])
+            pygame.draw.polygon(spr, accent, hem_pts, 1)
+        else:
+            pygame.draw.polygon(spr, secondary, hem_pts)
+            pygame.draw.polygon(spr, primary, [(hip_x - 9, hip_y), (hip_x + 9, hip_y), (hip_x + 12, hip_y + 15), (hip_x - 12, hip_y + 15)])
+            pygame.draw.line(spr, accent, (hip_x, hip_y), (hip_x - dir_x * 3, hip_y + 16), 2)
+
+        # Torso & hero-specific upper armor/garments
+        torso = [
+            (sh_x - 13, sh_y),
+            (sh_x + 13, sh_y),
+            (hip_x + 11, hip_y + 2),
+            (hip_x - 11, hip_y + 2),
+        ]
+        pygame.draw.polygon(spr, primary, torso)
+        pygame.draw.polygon(spr, (14, 16, 22), torso, 2)
+        # Crossed hanfu V-collar + waist sash
+        pygame.draw.line(spr, (240, 232, 218), (sh_x - 6, sh_y + 1), (sh_x + dir_x * 2, sh_y + 13), 2)
+        pygame.draw.line(spr, (240, 232, 218), (sh_x + 6, sh_y + 1), (sh_x + dir_x * 2, sh_y + 13), 2)
+        pygame.draw.line(spr, accent, (hip_x - 11, hip_y - 1), (hip_x + 11, hip_y - 1), 4)
+        # Rim highlight along front shoulder
+        pygame.draw.line(spr, mix(primary, (255, 250, 240), 0.45), (sh_x + dir_x * 11, sh_y + 1), (hip_x + dir_x * 9, hip_y - 2), 2)
+
+        # Shoulder pauldrons per hero
+        if f.hero_id == "ji_canghai":
+            for sx_off in (-12, 12):
+                pygame.draw.ellipse(spr, (192, 138, 68), (sh_x + sx_off - 7, sh_y - 3, 14, 10))
+                pygame.draw.ellipse(spr, (54, 34, 22), (sh_x + sx_off - 7, sh_y - 3, 14, 10), 1)
+        elif f.hero_id == "ning_hongye":
+            for sx_off in (-11, 11):
+                pygame.draw.circle(spr, (186, 192, 206), (int(sh_x + sx_off), int(sh_y + 2)), 5)
+        elif f.hero_id == "gu_qinghan":
+            # Flowing pale-cyan sleeves
+            pygame.draw.polygon(spr, (218, 232, 246), [(sh_x - dir_x * 10, sh_y + 2), (sh_x - dir_x * 21, sh_y + 15), (sh_x - dir_x * 8, sh_y + 14)])
+
+        # Hair back mass + Head + Iconic hero features
+        pygame.draw.circle(spr, (20, 20, 28), (int(head_x - dir_x * 2), int(head_y + 1)), 11)
+        if f.hero_id == "ji_canghai":
+            # High fiery ponytail with gold tie
+            px_t = head_x - dir_x * 14
+            py_t = head_y - 6
+            pygame.draw.line(spr, (226, 178, 72), (head_x - dir_x * 6, head_y - 8), (head_x - dir_x * 9, head_y - 10), 4)
+            pygame.draw.polygon(spr, (30, 22, 22), [(head_x - dir_x * 7, head_y - 9), (px_t - dir_x * 8, py_t + 16), (px_t, py_t + 4)])
+        else:
+            # Long silky trailing dark hair
+            pygame.draw.polygon(
+                spr,
+                (18, 22, 34) if f.hero_id == "gu_qinghan" else (22, 18, 24),
+                [(head_x - dir_x * 6, head_y - 4), (head_x - dir_x * 17, head_y + 18 + wind * 0.3), (head_x - dir_x * 5, head_y + 16)],
+            )
+
+        # Face oval
+        pygame.draw.ellipse(spr, skin, (head_x - 8, head_y - 8, 16, 17))
+        pygame.draw.ellipse(spr, (32, 26, 26), (head_x - 8, head_y - 8, 16, 17), 1)
+        # Bangs
+        pygame.draw.arc(spr, (20, 20, 28), (head_x - 9, head_y - 10, 18, 12), 0.15, math.pi - 0.15, 5)
+        if f.hero_id == "ning_hongye":
+            # Iconic crimson silk blindfold + trailing ribbon + silver hairpin!
+            pygame.draw.rect(spr, (226, 46, 48), (head_x - 8, head_y - 3, 16, 5), border_radius=1)
+            pygame.draw.lines(spr, (226, 46, 48), False, [(head_x - dir_x * 7, head_y), (head_x - dir_x * 18, head_y + 3 + wind * 0.4), (head_x - dir_x * 26, head_y + 9 + wind * 0.6)], 2)
+            pygame.draw.line(spr, (218, 226, 240), (head_x - 10, head_y - 9), (head_x + 10, head_y - 12), 2)
+        elif f.hero_id == "gu_qinghan":
+            # Ice-jade tiara + clear eyes
+            pygame.draw.polygon(spr, (158, 240, 255), [(head_x, head_y - 15), (head_x + 4, head_y - 8), (head_x - 4, head_y - 8)])
+            pygame.draw.line(spr, (124, 218, 246), (head_x - 8, head_y - 8), (head_x + 8, head_y - 8), 2)
+            pygame.draw.circle(spr, (42, 92, 126), (int(head_x + dir_x * 3), int(head_y)), 1)
+        else:
+            # Fierce eyes for 季沧海
+            pygame.draw.line(spr, (26, 18, 18), (head_x + dir_x * 1, head_y - 2), (head_x + dir_x * 6, head_y - 4), 2)
+            pygame.draw.circle(spr, (32, 20, 16), (int(head_x + dir_x * 4), int(head_y + 1)), 1)
+
+        # Articulated weapon arm & distinct Chinese weapon rendering!
         ang, show = self._rest_blade(f)
-        aura: Optional[Color] = None
+        w_aura: Optional[Color] = None
         glow_w = 0
         trail = self._swing(f)
         if trail is not None:
             ang = trail[0]
-            aura = trail[4] if trail[4] != C["white_blade"] else None
+            w_aura = trail[4] if trail[4] != C["white_blade"] else None
         if st == FighterState.CHARGING:
-            aura = C["blue_tier2"] if f.charge_tier >= 2 else C["blue_focus"]
-            glow_w = 5
+            w_aura = C["blue_tier2"] if f.charge_tier >= 2 else C["blue_focus"]
+            glow_w = 4
         if f.awakened_ticks > 0:
-            aura = C["awaken_flame"]
-        elif f.shrine_ticks > 0 and aura is None:
-            aura = C["blue_tier2"]
+            w_aura = C["awaken_flame"]
+            glow_w = 4
+        elif f.shrine_ticks > 0 and w_aura is None:
+            w_aura = C["blue_tier2"]
             glow_w = 3
         if st == FighterState.DISARMED or ko:
             show = 0.0
+
+        arm_col = skin if f.hero_id == "ji_canghai" else primary
+        hand_x, hand_y = sh_x + dir_x * 12, sh_y + 9
         if st == FighterState.PARRY or f.parry_active or f.parry_recovery:
-            hx, hy = pol(cx, cy, face, 22)
-            gx, gy = pol(hx, hy, face - math.pi / 2, 29)
-            tx2, ty2 = pol(hx, hy, face + math.pi / 2, 29)
-            self._blade(spr, (gx, gy), (tx2, ty2), C["red_parry"] if f.parry_active else None, 4 if f.parry_active else 0)
-            pygame.draw.line(spr, acc, pol(cx, cy, face - 1.2, 13), (hx, hy), 5)
-            pygame.draw.line(spr, acc, pol(cx, cy, face + 1.2, 13), (hx, hy), 5)
+            px_h, py_h = sh_x + dir_x * 18, sh_y + 4
+            pygame.draw.line(spr, arm_col, (sh_x, sh_y + 3), (px_h, py_h), 5)
+            p_top = (px_h + dir_x * 4, py_h - 26)
+            p_bot = (px_h - dir_x * 4, py_h + 26)
+            self._draw_chinese_weapon(spr, ws.weapon_id, p_bot, p_top, C["red_parry"] if f.parry_active else None, 4 if f.parry_active else 0, face)
         elif show > 0:
-            hx, hy = pol(cx, cy, ang, 16)
-            tip = pol(hx, hy, ang, 58)
-            pygame.draw.line(spr, acc, pol(cx, cy, face - 1.35, 14), (hx, hy), 5)
-            pygame.draw.line(spr, acc, pol(cx, cy, face + 1.35, 14), (hx, hy), 5)
-            self._blade(spr, (hx, hy), tip, aura, glow_w or (3 if aura else 0))
+            hx, hy = pol(sh_x + dir_x * 4, sh_y + 7, ang, 12)
+            pygame.draw.line(spr, arm_col, (sh_x + dir_x * 4, sh_y + 3), (hx, hy), 5)
+            pygame.draw.circle(spr, skin, (int(hx), int(hy)), 3)
+            if ws.weapon_id == "fist_blade":
+                # Twin curved claw gauntlets strapped over both arms!
+                f_hand1 = (hx, hy)
+                f_hand2 = pol(sh_x - dir_x * 6, sh_y + 10, ang + 0.35 * dir_x, 14)
+                pygame.draw.line(spr, arm_col, (sh_x - dir_x * 6, sh_y + 4), f_hand2, 5)
+                pygame.draw.circle(spr, skin, (int(f_hand2[0]), int(f_hand2[1])), 3)
+                self._draw_chinese_weapon(spr, "fist_blade", f_hand1, pol(f_hand1[0], f_hand1[1], ang, 28), w_aura, glow_w, ang)
+                self._draw_chinese_weapon(spr, "fist_blade", f_hand2, pol(f_hand2[0], f_hand2[1], ang + 0.25 * dir_x, 26), w_aura, glow_w, ang + 0.25 * dir_x)
+            else:
+                wlen = 74 if ws.weapon_id == "spear" else 52
+                base_pt = pol(hx, hy, ang + math.pi, 14) if ws.weapon_id == "spear" else (hx, hy)
+                tip_pt = pol(hx, hy, ang, wlen)
+                self._draw_chinese_weapon(spr, ws.weapon_id, base_pt, tip_pt, w_aura, glow_w or (3 if w_aura else 0), ang)
         else:
-            hx, hy = pol(cx, cy, face + 0.6, 17)
-            pygame.draw.line(spr, acc, pol(cx, cy, face - 1.35, 14), (hx, hy), 5)
-            pygame.draw.line(spr, acc, pol(cx, cy, face + 1.35, 14), (hx, hy), 5)
+            pygame.draw.line(spr, arm_col, (sh_x + dir_x * 4, sh_y + 3), (hand_x, hand_y), 5)
 
         if st == FighterState.DISARMED:
             for k in range(3):
-                a = self.frame * 0.15 + k * TAU / 3
-                px, py = pol(cx, cy, a, 24)
-                pygame.draw.circle(spr, C["blue_tier2"], (int(px), int(py - 14)), 3)
+                a = self.frame * 0.16 + k * TAU / 3
+                pygame.draw.circle(spr, C["blue_tier2"], (int(head_x + math.cos(a) * 18), int(head_y - 16 + math.sin(a) * 6)), 3)
+        if f.chill_ticks > 0:
+            for k in range(2):
+                a = self.frame * 0.08 + k * math.pi
+                ix, iy = int(cx + math.cos(a) * 20), int(cy - 6 + math.sin(a) * 8)
+                pygame.draw.polygon(spr, (164, 240, 255), [(ix, iy - 6), (ix + 4, iy), (ix, iy + 6), (ix - 4, iy)])
         if ko:
-            pygame.draw.line(spr, (230, 82, 72), (cx - 10, cy - 10), (cx + 10, cy + 10), 3)
-            pygame.draw.line(spr, (230, 82, 72), (cx - 10, cy + 10), (cx + 10, cy - 10), 3)
+            pygame.draw.line(spr, (236, 82, 72), (cx - 10, cy - 10), (cx + 10, cy + 10), 3)
+            pygame.draw.line(spr, (236, 82, 72), (cx - 10, cy + 10), (cx + 10, cy - 10), 3)
 
         alpha = 255
         if hidden_enemy:
             alpha = 34
         elif f.iframe_ticks > 0 or st == FighterState.DODGE:
-            alpha = 155
+            alpha = 160
         elif f.in_stealth and idx == 0:
             alpha = 185
         if ko:
-            alpha = 165
+            alpha = 170
         spr.set_alpha(alpha)
         jitter = (self._rng.uniform(-2.5, 2.5), self._rng.uniform(-2.5, 2.5)) if st == FighterState.HITSTUN else (0, 0)
         self.world.blit(spr, (f.x - SPC + jitter[0], f.y - SPC + jitter[1]))
 
         if not hidden_enemy:
             tag = "你" if idx == 0 else "敌"
-            tcol = C["p1_accent"] if idx == 0 else C["p2_accent"]
-            pygame.draw.circle(self.world, (16, 18, 26), (int(f.x), int(f.y - 36)), 9)
-            pygame.draw.circle(self.world, tcol, (int(f.x), int(f.y - 36)), 9, 2)
-            self.text(self.world, tag, 11, C["ink_dark"], (f.x, f.y - 36), "center", "brush", True)
+            pygame.draw.circle(self.world, (16, 18, 26), (int(f.x), int(f.y - 50)), 9)
+            pygame.draw.circle(self.world, id_col, (int(f.x), int(f.y - 50)), 9, 2)
+            self.text(self.world, tag, 10, C["ink_dark"], (f.x, f.y - 50), "center", "brush", True)
 
-    def _blade(self, spr: pygame.Surface, p0: Point, p1: Point, aura: Optional[Color], glow_w: int) -> None:
+    def _draw_chinese_weapon(
+        self,
+        spr: pygame.Surface,
+        weapon_id: str,
+        p0: Point,
+        p1: Point,
+        aura: Optional[Color],
+        glow_w: int,
+        ang: float,
+    ) -> None:
+        """Render authentic Chinese Hengdao (横刀), Spear (长枪), or Fist Blades (拳刃)."""
         dx, dy = p1[0] - p0[0], p1[1] - p0[1]
         ln = math.hypot(dx, dy) or 1.0
         ux, uy = dx / ln, dy / ln
-        hilt = (p0[0] + ux * 10, p0[1] + uy * 10)
-        if aura is not None and glow_w:
-            pygame.draw.line(spr, (*aura, 78), hilt, p1, glow_w * 4)
-            pygame.draw.line(spr, (*aura, 175), hilt, p1, glow_w + 2)
-        pygame.draw.line(spr, (18, 16, 20), p0, hilt, 5)
-        gx, gy = hilt
         nx, ny = -uy, ux
-        pygame.draw.line(spr, (226, 178, 78), (gx - nx * 6, gy - ny * 6), (gx + nx * 6, gy + ny * 6), 3)
-        pygame.draw.line(spr, (18, 20, 26), hilt, p1, 5)
-        pygame.draw.line(spr, (234, 240, 248), hilt, p1, 3)
+
+        if weapon_id == "spear":
+            # Long ash-wood shaft + bronze collar + crimson horsetail tassel (红缨) + leaf spearhead!
+            head_base = (p1[0] - ux * 18, p1[1] - uy * 18)
+            if aura is not None and glow_w:
+                pygame.draw.line(spr, (*aura, 72), head_base, p1, glow_w * 4)
+                pygame.draw.line(spr, (*aura, 175), head_base, p1, glow_w + 2)
+            pygame.draw.line(spr, (24, 16, 14), p0, head_base, 5)
+            pygame.draw.line(spr, (148, 102, 60), p0, head_base, 3)
+            # Fluttering crimson tassel (红缨)
+            tassel_w = math.sin(self.frame * 0.35) * 4.0
+            for k in (-1, 0, 1):
+                tx = head_base[0] - ux * 8 + nx * (k * 4 + tassel_w * 0.5)
+                ty = head_base[1] - uy * 8 + ny * (k * 4 + tassel_w * 0.5)
+                pygame.draw.line(spr, (226, 46, 46), head_base, (tx, ty), 3 if k == 0 else 2)
+            pygame.draw.circle(spr, (222, 178, 76), (int(head_base[0]), int(head_base[1])), 3)
+            leaf = [head_base, (head_base[0] + ux * 7 + nx * 4.5, head_base[1] + uy * 7 + ny * 4.5), p1, (head_base[0] + ux * 7 - nx * 4.5, head_base[1] + uy * 7 - ny * 4.5)]
+            pygame.draw.polygon(spr, (228, 236, 246), leaf)
+            pygame.draw.polygon(spr, (20, 24, 32), leaf, 1)
+            return
+
+        if weapon_id == "fist_blade":
+            # Twin curved claw gauntlet strapped with leather wraps & aqua steel edge!
+            mid1 = (p0[0] + ux * 12 + nx * 6, p0[1] + uy * 12 + ny * 6)
+            mid2 = (p0[0] + ux * 12 - nx * 6, p0[1] + uy * 12 - ny * 6)
+            if aura is not None and glow_w:
+                pygame.draw.line(spr, (*aura, 78), p0, p1, glow_w * 4)
+            pygame.draw.circle(spr, (42, 46, 56), (int(p0[0]), int(p0[1])), 5)
+            pygame.draw.circle(spr, (96, 214, 218), (int(p0[0]), int(p0[1])), 3, 1)
+            pygame.draw.polygon(spr, (216, 242, 248), [p0, mid1, p1, (p0[0] + ux * 18, p0[1] + uy * 18)])
+            pygame.draw.polygon(spr, (158, 224, 234), [p0, mid2, p1, (p0[0] + ux * 18, p0[1] + uy * 18)])
+            pygame.draw.line(spr, (22, 30, 38), p0, p1, 1)
+            return
+
+        # Default: 横刀 (Straight Chinese Tang blade + square gilded guard + crimson pommel tassel!)
+        hilt = (p0[0] + ux * 11, p0[1] + uy * 11)
+        if aura is not None and glow_w:
+            pygame.draw.line(spr, (*aura, 76), hilt, p1, glow_w * 4)
+            pygame.draw.line(spr, (*aura, 175), hilt, p1, glow_w + 2)
+        # Crimson tassel hanging from pommel
+        tw = math.sin(self.frame * 0.28) * 3.0
+        pygame.draw.line(spr, (224, 52, 48), p0, (p0[0] - ux * 7 + nx * tw, p0[1] - uy * 7 + 5), 2)
+        # Wrapped grip + gilded guard (护手)
+        pygame.draw.line(spr, (20, 18, 24), p0, hilt, 5)
+        gx, gy = hilt
+        pygame.draw.line(spr, (228, 178, 76), (gx - nx * 7, gy - ny * 7), (gx + nx * 7, gy + ny * 7), 4)
+        # Straight Tang blade edge & subtle fuller gleam
+        pygame.draw.line(spr, (18, 20, 26), hilt, p1, 6)
+        pygame.draw.line(spr, (232, 238, 248), hilt, p1, 3)
         pygame.draw.line(spr, (255, 255, 255), (gx + ux * 4, gy + uy * 4), (p1[0] - ux * 3, p1[1] - uy * 3), 1)
+
+    def _blade(self, spr: pygame.Surface, p0: Point, p1: Point, aura: Optional[Color], glow_w: int) -> None:
+        self._draw_chinese_weapon(spr, "hengdao", p0, p1, aura, glow_w, 0.0)
 
     def _draw_fighter_over(self, f: FighterSnapshot, idx: int) -> None:
         o = self.over
@@ -2160,12 +2446,18 @@ class InkRenderer:
 
         p1_fl, p2_fl = arena.fighters[0].floor, arena.fighters[1].floor
         for pt in layout.portals:
+            pm = mp(pt.x, pt.y)
+            if pt.target_floor > arena.max_unlocked_floor:
+                pygame.draw.circle(mm, (86, 68, 56), pm, 4)
+                pygame.draw.line(mm, (206, 152, 92), (pm[0] - 2, pm[1] - 2), (pm[0] + 2, pm[1] + 2), 1)
+                pygame.draw.line(mm, (206, 152, 92), (pm[0] - 2, pm[1] + 2), (pm[0] + 2, pm[1] - 2), 1)
+                continue
             leads = p1_fl != p2_fl and (
                 pt.target_floor == p2_fl
                 or (p2_fl > p1_fl and pt.target_floor > p1_fl)
                 or (p2_fl < p1_fl and pt.target_floor < p1_fl)
             )
-            pygame.draw.circle(mm, C["red_parry"] if leads else C["portal_gold"], mp(pt.x, pt.y), 4)
+            pygame.draw.circle(mm, C["red_parry"] if leads else C["portal_gold"], pm, 4)
 
         for bl in arena.blooms:
             if bl.floor == layout.floor_id and bl.active:
@@ -2227,7 +2519,7 @@ class InkRenderer:
     def _draw_arena_hud(self, out: pygame.Surface, arena: ArenaSnapshot, tel: TelemetrySnapshot, view_w: int) -> None:
         cx = view_w // 2
         compact = view_w < 1100
-        pw = 296 if compact else 300
+        pw = 276 if compact else 284
         left_x = 16
         right_x = view_w - 16 - pw if compact else WINDOW_WIDTH - 132 - pw
 
@@ -2236,22 +2528,39 @@ class InkRenderer:
             left = idx == 0
             x0 = left_x if left else right_x
             w = pw
-            plate = pygame.transform.scale(self._hud_plate_surf, (w + 14, 102)) if w != 300 else self._hud_plate_surf
-            out.blit(plate, (x0 - 7, 10))
-            acc = C["p1_accent"] if left else C["p2_accent"]
-            self.text(out, self.NAMES[idx], 16, C["ink_dark"] if left else (246, 148, 138), (x0 + (0 if left else w), 14),
-                      "topleft" if left else "topright", "brush", True)
+            plate_x = x0 - 7
+            plate_w = w + 14
+            plate = pygame.transform.scale(self._hud_plate_surf, (plate_w, 102))
+            out.blit(plate, (plate_x, 10))
+
+            # Compact hero portrait avatar inside plate edge!
+            hs = get_hero_spec(f.hero_id)
+            ws = get_weapon_spec(f.weapon_id)
+            av_sz = 40
+            av_cx = x0 + 20 if left else x0 + w - 20
+            draw_hero_portrait(out, f.hero_id, (av_cx, 35), size=av_sz, ring_color=C["p1_accent"] if left else C["p2_accent"])
+
+            bar_x = x0 + 48 if left else x0
+            bar_w = w - 48
+            if left:
+                disp_name = f"{tel.hero_name or hs.name} · {tel.weapon_name or ws.name}"
+                self.text(out, disp_name, 14, C["ink_dark"], (bar_x, 14), "topleft", "brush", True)
+            else:
+                foe_title = tel.showdown_boss_name if (tel.game_mode == GameMode.SHOWDOWN_PVE and tel.showdown_boss_name) else hs.name
+                disp_name = f"{foe_title} · {ws.name}"
+                self.text(out, disp_name, 14, (246, 152, 142), (x0 + w - 48, 14), "topright", "brush", True)
+
             if tel.game_mode == GameMode.DUEL_1V1:
                 for k in range(2):
-                    sx = x0 + (118 + k * 22 if left else w - 118 - k * 22 - 16)
+                    sx = x0 + (w - 36 + k * 20 if left else k * 20)
                     won = arena.scores[idx] > k
-                    r = pygame.Rect(sx, 16, 16, 16)
+                    r = pygame.Rect(sx, 15, 16, 16)
                     pygame.draw.rect(out, C["vermilion"] if won else (36, 40, 52), r, border_radius=2)
                     pygame.draw.rect(out, (124, 120, 114), r, 1, border_radius=2)
                     if won:
                         self.text(out, "胜", 11, (252, 246, 236), r.center, "center", "brush", True)
 
-            bar = pygame.Rect(x0, 38, w, 16)
+            bar = pygame.Rect(bar_x, 37, bar_w, 16)
             hpf = f.hp / max(1.0, f.max_hp)
             hcol = mix(C["hp_red"], C["hp_green"], clamp((hpf - 0.15) / 0.5))
             self._draw_bar_dir(out, bar, hpf, hcol, left, trail=self.hp_trail[idx] / max(1.0, f.max_hp))
@@ -2263,10 +2572,25 @@ class InkRenderer:
             rcol = C["rage_flame"] if not rage_full else mix(C["rage_flame"], C["blue_tier2"], 0.5 + 0.5 * math.sin(self.frame * 0.3))
             self._draw_bar_dir(out, pygame.Rect(x0, 69, w, 8), f.rage / max(1.0, f.max_rage), rcol, left)
 
+            # Showdown XP & Level bar + Level Suppression warning beneath P1 plate
+            if left and tel.game_mode == GameMode.SHOWDOWN_PVE:
+                xp_plate = pygame.Rect(plate_x, 116, plate_w, 24)
+                pygame.draw.rect(out, (14, 16, 24, 210), xp_plate, border_radius=3)
+                pygame.draw.rect(out, (124, 102, 66), xp_plate, 1, border_radius=3)
+                self.text(out, f"Lv.{tel.player_level}", 12, C["blue_tier2"], (xp_plate.x + 8, xp_plate.centery), "midleft", "ui", True)
+                xp_frac = tel.player_xp / max(1, tel.next_level_xp)
+                self._hbar(out, pygame.Rect(xp_plate.x + 48, xp_plate.y + 8, xp_plate.w - 118, 8), xp_frac, C["ochre_gold"])
+                self.text(out, f"{tel.player_xp}/{tel.next_level_xp}", 10, C["ink_mid"], (xp_plate.right - 8, xp_plate.centery), "midright", "ui", True)
+                if tel.level_suppression_gap > 0:
+                    warn_r = pygame.Rect(plate_x, 144, 148, 22)
+                    pygame.draw.rect(out, (96, 26, 24), warn_r, border_radius=3)
+                    pygame.draw.rect(out, C["red_parry"], warn_r, 1, border_radius=3)
+                    self.text(out, f"等级压制 -{tel.level_suppression_gap}级", 11, (255, 212, 198), warn_r.center, "center", "ui", True)
+
             if f.max_aegis > 0.0:
                 af = f.aegis / max(1.0, f.max_aegis)
                 acol = C["red_parry"] if f.aegis_broken_ticks > 0 else C["aegis_silver"]
-                aplate = pygame.Rect(x0 - 7, 118, w + 14, 28)
+                aplate = pygame.Rect(plate_x, 118, plate_w, 28)
                 pygame.draw.rect(out, (16, 18, 26), aplate, border_radius=3)
                 pygame.draw.rect(out, C["aegis_rim"], aplate, 1, border_radius=3)
                 self._draw_bar_dir(out, pygame.Rect(x0, 122, w, 9), af, acol, left)
@@ -2274,12 +2598,14 @@ class InkRenderer:
                 self.text(out, albl, 11, C["aegis_silver"], (x0 + w // 2, 139), "center", "ui", True)
 
             max_g = 4 if "pojun" in f.souljades else GRAPPLE_MAX_CHARGES
+            f_label = f"F {hs.f_name[:2]}"
+            v_label = f"V {hs.v_name[:2]}"
             badges = (
                 (f"Q索{f.grapple_charges}", f.grapple_charges <= 0 or f.grapple_cd > 0, f.grapple_cd, GRAPPLE_COOLDOWN_TICKS, C["grapple_cyan"],
                  (1.0 - f.grapple_recharge_ticks / max(1, GRAPPLE_RECHARGE_TICKS)) if f.grapple_charges < max_g else 0.0),
-                ("F 拆火", f.break_cd > 0, f.break_cd, BREAK_COOLDOWN_TICKS, C["awaken_flame"], 0.0),
+                (f_label, f.break_cd > 0, f.break_cd, hs.f_cooldown_ticks, C["awaken_flame"], 0.0),
                 (f"C药x{f.heal_charges}", f.heal_charges <= 0, 1 if f.heal_charges <= 0 else 0, 1, C["heal_jade"], 0.0),
-                ("V 觉醒", not rage_full, 1 if not rage_full else 0, 1, C["awaken_flame"], 0.0),
+                (v_label, not rage_full, 1 if not rage_full else 0, 1, C["awaken_flame"], 0.0),
             )
             bw = (w - 15) // 4
             for k, (lab, on_cd, cd, tot, col, fill_frac) in enumerate(badges):
@@ -2304,7 +2630,7 @@ class InkRenderer:
                     pygame.draw.circle(out, col, (r.x + 7, r.y + 7), 2)
                 self.text(out, lab, 11, C["ink_mid"] if on_cd else C["ink_dark"], r.center, "center", "ui", True)
 
-        # Center timer seal + 6-floor indicator
+        # Center timer seal + 6-floor indicator with lock icons!
         secs = max(0, math.ceil(arena.time_left_ticks / TICK_RATE))
         pygame.draw.circle(out, (16, 18, 26), (cx, 32), 24)
         pygame.draw.circle(out, C["ink_light"], (cx, 32), 24, 1)
@@ -2324,11 +2650,17 @@ class InkRenderer:
         for fid in range(NUM_FLOORS):
             fr = pygame.Rect(fx0 + fid * (fw + fgap), 77, fw, 20)
             is_p1 = fid == p1_fl
-            pygame.draw.rect(out, C["vermilion"] if is_p1 else (20, 22, 30), fr, border_radius=3)
-            pygame.draw.rect(out, (238, 178, 134) if is_p1 else (76, 80, 94), fr, 1, border_radius=3)
-            self.text(out, FLOOR_LAYOUTS[fid].short_tag, 11, (252, 246, 236) if is_p1 else C["ink_mid"], fr.center, "center", "ui", is_p1)
-            if fid == p2_fl:
-                pygame.draw.circle(out, C["blue_tier2"] if is_p1 else C["red_parry"], (fr.right - 5, fr.y + 5), 3)
+            locked = fid > arena.max_unlocked_floor
+            if locked:
+                pygame.draw.rect(out, (20, 18, 22), fr, border_radius=3)
+                pygame.draw.rect(out, (86, 68, 56), fr, 1, border_radius=3)
+                self.text(out, f"{fid}锁", 10, (148, 120, 92), fr.center, "center", "ui", False)
+            else:
+                pygame.draw.rect(out, C["vermilion"] if is_p1 else (20, 22, 30), fr, border_radius=3)
+                pygame.draw.rect(out, (238, 178, 134) if is_p1 else (76, 80, 94), fr, 1, border_radius=3)
+                self.text(out, FLOOR_LAYOUTS[fid].short_tag, 11, (252, 246, 236) if is_p1 else C["ink_mid"], fr.center, "center", "ui", is_p1)
+                if fid == p2_fl:
+                    pygame.draw.circle(out, C["blue_tier2"] if is_p1 else C["red_parry"], (fr.right - 5, fr.y + 5), 3)
 
         if not (arena.round_over or arena.match_over):
             if tel.game_mode == GameMode.DOJO_TUTORIAL and tel.dojo_step_title:
@@ -2354,7 +2686,7 @@ class InkRenderer:
             pygame.draw.rect(out, C["vermilion"], srect, 1, border_radius=3)
             self.text(out, "观战模式 AI vs AI", 13, (252, 194, 178), (cx, sy), "center", "ui", True)
 
-        # Discreet bottom-left live input pill (whisper-quiet when idle!)
+        # Discreet bottom-left live input pill
         if not tel.spectator_mode and not arena.match_over:
             if tel.active_keys:
                 act_txt = " ".join(tel.active_keys)
@@ -2363,7 +2695,7 @@ class InkRenderer:
                 pygame.draw.rect(out, C["vermilion"], pb, border_radius=3)
                 self.text(out, act_txt, 12, (252, 246, 236), pb.center, "center", "ui", True)
             else:
-                hint = "WASD 走位 · 左键 连斩/蓝蓄 · 右键 振刀 · 空格 蓄转闪 · Q+左键 飞索 · ESC 暂停"
+                hint = "WASD 走位 · 左键 连斩/蓝蓄 · 右键 红振 · 空格 蓄转闪/闯步 · Q+左键 飞索 · ESC 暂停"
                 self.text_outlined(out, hint, 11, (164, 158, 148), C["obsidian"], (16, WINDOW_HEIGHT - 20), "midleft", "ui", False)
 
     def _draw_bar_dir(self, out, rect, frac, color, left, trail=None) -> None:
@@ -2536,7 +2868,29 @@ class InkRenderer:
     def _draw_result_card(self, out: pygame.Surface, arena: ArenaSnapshot, tel: TelemetrySnapshot) -> None:
         match = arena.match_over
         winner = arena.match_winner if match else arena.round_winner
-        wname = "平局" if winner not in (0, 1) else self.NAMES[winner].split(" · ")[0] + " 胜"
+        # Anti-misclick victory settle banner before entering Souljade pick!
+        if match and winner == 0 and tel.stage_clear_delay > 0:
+            out.blit(self._dim_round_surf, (0, 0))
+            ban = pygame.Rect(0, 0, 500, 148)
+            ban.center = (WINDOW_WIDTH // 2, WINDOW_HEIGHT // 2)
+            panel = pygame.Surface(ban.size, pygame.SRCALPHA)
+            pygame.draw.rect(panel, (16, 18, 26, 236), panel.get_rect(), border_radius=6)
+            pygame.draw.rect(panel, C["ochre_gold"], panel.get_rect(), 2, border_radius=6)
+            out.blit(panel, ban.topleft)
+            pygame.draw.line(out, C["vermilion"], (ban.x + 42, ban.y + 8), (ban.right - 42, ban.y + 8), 3)
+            self.text(out, "破 关 斩 将 !", 48, C["blue_tier2"], (ban.centerx, ban.y + 52), "center", "brush", True)
+            self.text(
+                out,
+                f"已击破 {tel.showdown_boss_name} · 即将进入魂玉选择（防误触保护）…",
+                14, C["ink_dark"], (ban.centerx, ban.y + 100), "center", "ui", True,
+            )
+            frac = clamp(tel.stage_clear_delay / 96.0)
+            self._hbar(out, pygame.Rect(ban.x + 70, ban.bottom - 24, ban.w - 140, 8), frac, C["ochre_gold"])
+            return
+
+        p1_lbl = tel.hero_name or get_hero_spec(arena.fighters[0].hero_id).name
+        p2_lbl = tel.showdown_boss_name if (tel.game_mode == GameMode.SHOWDOWN_PVE and tel.showdown_boss_name) else get_hero_spec(arena.fighters[1].hero_id).name
+        wname = "平局" if winner not in (0, 1) else (f"{p1_lbl} 胜" if winner == 0 else f"{p2_lbl} 胜")
         out.blit(self._dim_match_surf if match else self._dim_round_surf, (0, 0))
         w, h = (620, 434) if match else (460, 150)
         card = pygame.Rect(0, 0, w, h)
