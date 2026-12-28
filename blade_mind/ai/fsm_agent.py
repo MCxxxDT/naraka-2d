@@ -55,6 +55,7 @@ STYLE_PRESET_LABELS: Dict[str, str] = {
     "parry_turtle": "龟缩振刀流",
     "feint_master": "蓄转闪骗振流",
     "novice": "新手代理",
+    "dojo_dummy": "试招·木桩(关AI)",
     "dojo_blue": "试招·慢速蓝斩",
     "dojo_parry": "试招·振刀陪练",
 }
@@ -73,6 +74,7 @@ _DEFAULT_TACTIC_LABELS: Dict[str, str] = {
     "parry_turtle": "龟缩防守 · 守株待振",
     "feint_master": "蓄转闪骗振 · 飞索拉扯",
     "novice": "新手试探 · 慢速出招",
+    "dojo_dummy": "训练木桩 · 自由试招",
     "dojo_blue": "教学 · 慢速蓝斩示范",
     "dojo_parry": "教学 · 振刀陪练",
 }
@@ -84,7 +86,7 @@ BLUE_ATTACK_STATES: Tuple[FighterState, ...] = (
     FighterState.BLUE_RELEASE_2,
 )
 _VULNERABLE_STATES: Tuple[FighterState, ...] = (FighterState.DISARMED, FighterState.AEGIS_BROKEN)
-_DOJO_STYLES: Tuple[str, ...] = ("dojo_blue", "dojo_parry")
+_DOJO_STYLES: Tuple[str, ...] = ("dojo_dummy", "dojo_blue", "dojo_parry")
 HEAL_LOW_HP_RATIO: float = 0.35
 HEAL_SAFE_DIST: float = 250.0
 
@@ -217,6 +219,14 @@ class RuleFSMAgent(BaseAgent):
         self._charge_feint_at: int = 18
         self._dojo_wait: int = 0
         self._tactic_override: Optional[str] = None
+        # Stealth loss-of-sight & cross-floor pursuit hesitation
+        self._last_known_pos: Optional[Tuple[float, float]] = None
+        self._last_known_floor: Optional[int] = None
+        self._last_opp_stealth: bool = False
+        self._prev_opp_floor: Optional[int] = None
+        self._cross_floor_wait_ticks: int = 0
+        self._stealth_patrol_angle: float = float(self._rng.uniform(0.0, math.tau))
+        self._stealth_patrol_timer: int = 0
         self._action_probs: Tuple[Tuple[str, float], ...] = (
             ("游走试探", 0.55),
             ("白刀压制", 0.25),
@@ -249,6 +259,13 @@ class RuleFSMAgent(BaseAgent):
         self._charge_feint_at = 18
         self._dojo_wait = 0
         self._tactic_override = None
+        self._last_known_pos = None
+        self._last_known_floor = None
+        self._last_opp_stealth = False
+        self._prev_opp_floor = None
+        self._cross_floor_wait_ticks = 0
+        self._stealth_patrol_angle = float(self._rng.uniform(0.0, math.tau))
+        self._stealth_patrol_timer = 0
         self._action_probs = (
             ("游走试探", 0.55),
             ("白刀压制", 0.25),
@@ -275,6 +292,7 @@ class RuleFSMAgent(BaseAgent):
             "blue_gamble": 0.55,
             "parry_turtle": 0.60,
             "feint_master": 0.65,
+            "dojo_dummy": 0.0,
             "dojo_blue": 0.20,
             "dojo_parry": 0.30,
         }
@@ -379,10 +397,67 @@ class RuleFSMAgent(BaseAgent):
             return ActionCommand(MoveDir.IDLE, CombatAction.HEAL_C)
         if self_f.state == FighterState.CHARGING and combat_mask[CombatAction.RELEASE_BLUE]:
             return ActionCommand(MoveDir.IDLE, CombatAction.RELEASE_BLUE)
+        if self._cross_floor_wait_ticks > 0:
+            # Realistic pursuit hesitation so Boss NEVER teleports instantaneously down stairs!
+            self._tactic_override = "敌方脱战 · 搜寻去向"
+            self._set_probs([("搜寻去向", 0.62), ("警戒守层", 0.28), ("凝血休整", 0.10)])
+            if self._last_known_pos is not None and self._last_known_floor == self_f.floor:
+                lx, ly = self._last_known_pos
+                if math.hypot(lx - self_f.x, ly - self_f.y) > 58.0 and move_mask[int(MoveDir.FORWARD)]:
+                    return ActionCommand(MoveDir.FORWARD, CombatAction.NONE, world_move=steer_toward_point(self_f, lx, ly))
+            return ActionCommand(MoveDir.IDLE, CombatAction.NONE)
         self._tactic_override = "追击换层 · 穿梭楼阁"
         self._set_probs([("追击换层", 0.82), ("穿梭楼阁", 0.12), ("静观走位", 0.06)])
         cmd = make_portal_move_cmd(self_f, opp_f, move_mask)
         return cmd if cmd is not None else ActionCommand(MoveDir.IDLE, CombatAction.NONE)
+
+    def _decide_search_stealth(
+        self,
+        self_f: FighterSnapshot,
+        arena: ArenaSnapshot,
+        move_mask: np.ndarray,
+        combat_mask: np.ndarray,
+    ) -> ActionCommand:
+        """Opponent is hidden in stealth bamboo: NEVER cheat-read their live (x, y)!"""
+        hp_ratio = self_f.hp / max(1.0, self_f.max_hp)
+        if (
+            self_f.state == FighterState.HEALING
+            or (hp_ratio < 0.55 and self_f.heal_charges > 0 and combat_mask[CombatAction.HEAL_C])
+        ):
+            self._tactic_override = "失去视野 · 借隙回春"
+            self._set_probs([("凝血回春", 0.72), ("失去视野", 0.18), ("警戒巡逻", 0.10)])
+            return ActionCommand(MoveDir.IDLE, CombatAction.HEAL_C)
+
+        if self_f.state == FighterState.CHARGING and combat_mask[CombatAction.RELEASE_BLUE]:
+            return ActionCommand(MoveDir.IDLE, CombatAction.RELEASE_BLUE)
+
+        self._tactic_override = "失去视野 · 搜寻草丛"
+        self._set_probs([("失去视野", 0.55), ("搜寻草丛", 0.30), ("警戒游走", 0.15)])
+        layout = get_floor_layout(self_f.floor)
+        fx, fy, fw, fh = (
+            (layout.bounds[0], layout.bounds[1], 0.0, 0.0)
+            if layout.shape == "circle"
+            else (layout.bounds[0] + layout.bounds[2] * 0.5, layout.bounds[1] + layout.bounds[3] * 0.5, layout.bounds[2], layout.bounds[3])
+        )
+        # Head toward last visible position OR patrol around the center / non-stealth ring
+        if self._last_known_pos is not None and self._last_known_floor == self_f.floor:
+            tx, ty = self._last_known_pos
+            if math.hypot(tx - self_f.x, ty - self_f.y) <= 68.0:
+                self._last_known_pos = None
+        if self._last_known_pos is None or self._last_known_floor != self_f.floor:
+            self._stealth_patrol_timer -= 1
+            if self._stealth_patrol_timer <= 0:
+                self._stealth_patrol_angle += float(self._rng.uniform(0.9, 2.2))
+                self._stealth_patrol_timer = int(self._rng.integers(40, 85))
+            patrol_r = min(180.0, max(110.0, (fw or 540.0) * 0.22))
+            tx = fx + math.cos(self._stealth_patrol_angle) * patrol_r
+            ty = fy + math.sin(self._stealth_patrol_angle) * patrol_r
+        else:
+            tx, ty = self._last_known_pos
+
+        if move_mask[int(MoveDir.FORWARD)]:
+            return ActionCommand(MoveDir.FORWARD, CombatAction.NONE, world_move=steer_toward_point(self_f, tx, ty))
+        return ActionCommand(MoveDir.IDLE, CombatAction.NONE)
 
     def _decide_healing(
         self,
@@ -451,6 +526,10 @@ class RuleFSMAgent(BaseAgent):
         dist: float,
         combat_mask: np.ndarray,
     ) -> ActionCommand:
+        if self.style == "dojo_dummy":
+            self._tactic_override = "训练木桩 · 自由试招"
+            self._set_probs([("原地待机", 1.0)])
+            return ActionCommand(MoveDir.IDLE, CombatAction.NONE)
         strafe = self._pick_strafe()
         if self.style == "dojo_blue":
             if self._dojo_wait > 0:
@@ -1003,14 +1082,39 @@ class RuleFSMAgent(BaseAgent):
     ) -> ActionCommand:
         move_mask, combat_mask = compute_action_masks(self_f, opp_f)
 
-        # Multi-floor chase must not be throttled by cached same-floor decisions
+        # Disabled AI training dummy stays completely still on its floor!
+        if self.style == "dojo_dummy":
+            self._tactic_override = "训练木桩 · 自由试招"
+            self._set_probs([("原地待机", 1.0)])
+            return ActionCommand(MoveDir.IDLE, CombatAction.NONE)
+
+        # Track cross-floor transition hesitation (prevents instant Boss teleport down stairs!)
         if self_f.floor != opp_f.floor:
+            if self._prev_opp_floor == self_f.floor or self._prev_opp_floor is None:
+                self._cross_floor_wait_ticks = 180 if self._last_opp_stealth else 120
+            elif self._cross_floor_wait_ticks > 0:
+                self._cross_floor_wait_ticks -= 1
+            self._prev_opp_floor = opp_f.floor
             self._tactic_override = None
             raw_cmd = self._decide_multifloor(self_f, opp_f, move_mask, combat_mask)
             cmd = self._sanitize_cmd(raw_cmd, move_mask, combat_mask)
             self._cached_cmd = cmd
             self._repeat_left = 0
             return cmd
+        self._prev_opp_floor = opp_f.floor
+        self._cross_floor_wait_ticks = 0
+
+        # Real bamboo stealth loss-of-sight: NEVER cheat-read opponent coordinates while hidden!
+        if opp_f.in_stealth and not self._is_dojo:
+            self._last_opp_stealth = True
+            raw_cmd = self._decide_search_stealth(self_f, arena, move_mask, combat_mask)
+            cmd = self._sanitize_cmd(raw_cmd, move_mask, combat_mask)
+            self._cached_cmd = cmd
+            self._repeat_left = 0
+            return cmd
+        self._last_opp_stealth = False
+        self._last_known_pos = (opp_f.x, opp_f.y)
+        self._last_known_floor = opp_f.floor
 
         # Keep ACTION_REPEAT cadence for smooth non-jittery decisions,
         # while still falling back gracefully if cached action becomes illegal.

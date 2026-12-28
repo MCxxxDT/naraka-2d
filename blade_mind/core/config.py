@@ -284,8 +284,8 @@ BLADE_SHRINE_DMG_MULT: float = 1.18
 BLADE_SHRINE_STAMINA_MULT: float = 1.35
 
 # Multi-Floor Transition
-FLOOR_TRANSITION_COOLDOWN_TICKS: int = 55
-BAMBOO_REVEAL_DIST: float = 135.0   # Stealth bamboo hides fighter beyond 135 px unless attacking
+FLOOR_TRANSITION_COOLDOWN_TICKS: int = 90
+BAMBOO_REVEAL_DIST: float = 110.0   # Stealth bamboo hides fighter beyond 110 px unless attacking
 
 # Showdown Mode (征神之路) Aegis Break
 AEGIS_BREAK_STUN_TICKS: int = 180   # 3.0 s broken vulnerability

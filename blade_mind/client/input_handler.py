@@ -76,6 +76,8 @@ _SCANCODE_TO_KEY: Dict[int, int] = {
     getattr(pygame, "KSCAN_Q", 20): pygame.K_q,
     getattr(pygame, "KSCAN_E", 8): pygame.K_e,
     getattr(pygame, "KSCAN_F", 9): pygame.K_f,
+    getattr(pygame, "KSCAN_G", 10): pygame.K_g,
+    getattr(pygame, "KSCAN_T", 23): pygame.K_t,
     getattr(pygame, "KSCAN_V", 25): pygame.K_v,
     getattr(pygame, "KSCAN_C", 6): pygame.K_c,
     getattr(pygame, "KSCAN_M", 16): pygame.K_m,
@@ -100,7 +102,7 @@ _SCANCODE_TO_KEY: Dict[int, int] = {
 _KNOWN_KEYS = (
     pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_TAB,
     pygame.K_F1, pygame.K_F2, pygame.K_F3, pygame.K_F4,
-    pygame.K_r, pygame.K_h, pygame.K_v, pygame.K_f, pygame.K_q, pygame.K_e, pygame.K_c, pygame.K_m,
+    pygame.K_r, pygame.K_h, pygame.K_v, pygame.K_f, pygame.K_g, pygame.K_t, pygame.K_q, pygame.K_e, pygame.K_c, pygame.K_m,
 )
 
 
@@ -150,6 +152,8 @@ class UIFlags:
     quit: bool = False
     back_to_menu: bool = False
     toggle_pause: bool = False
+    toggle_dojo_ai: bool = False
+    dojo_refill: bool = False
 
 
 class InputHandler:
@@ -357,6 +361,10 @@ class InputHandler:
                     edge_v = True
                 elif k == pygame.K_f:
                     edge_f = True
+                elif k == pygame.K_g:
+                    flags.toggle_dojo_ai = True
+                elif k == pygame.K_t:
+                    flags.dojo_refill = True
                 elif k == pygame.K_q:
                     # Only enter aim mode when at least 1 spool is available and not on internal CD!
                     if me is None or (me.grapple_charges > 0 and me.grapple_cd <= 0 and not me.grapple.active):

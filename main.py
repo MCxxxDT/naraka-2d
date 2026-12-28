@@ -52,6 +52,12 @@ AI_MODE_LABELS: Dict[AIMode, str] = {
 ROUND_READY_GRACE_TICKS: int = 40  # ~0.67s human readiness grace
 STAGE_CLEAR_DELAY_TICKS: int = 96  # ~1.6s dramatic slow-mo victory beat before Souljade pick
 SOULJADE_LOCK_TICKS: int = 42      # ~0.7s input grace lock inside Souljade screen
+DOJO_AI_MODES = (
+    ("dojo_dummy", "木桩(关AI)"),
+    ("dojo_blue", "慢速蓝斩"),
+    ("dojo_parry", "振刀陪练"),
+    ("balanced", "实战切磋"),
+)
 
 
 class GameApp:
@@ -79,7 +85,7 @@ class GameApp:
         pygame.init()
         self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
         if not headless:
-            pygame.display.set_caption("永劫无间2D · BLADE-MIND v3.0  (200ms 公平武侠博弈 AI)")
+            pygame.display.set_caption("永劫无间2D · BLADE-MIND v3.2  (200ms 公平武侠博弈 AI)")
             try:
                 pygame.key.stop_text_input()
             except pygame.error:
@@ -119,6 +125,7 @@ class GameApp:
         # Showdown campaign & Dojo tutorial controllers (save locally when interactive!)
         self.showdown = ShowdownCampaign(seed=seed or 2026, save_path=None if headless else "reports/showdown_save.json")
         self.dojo = DojoTutorial()
+        self.dojo_ai_mode_idx: int = 0  # Default to dummy (AI OFF) for free skill/weapon testing!
         self.player_hero_id: str = self.showdown.selected_hero_id or DEFAULT_HERO_ID
         self.player_weapon_id: str = self.showdown.selected_weapon_id or DEFAULT_WEAPON_ID
         self.screens.setup_hero_id = self.player_hero_id
@@ -289,20 +296,50 @@ class GameApp:
         self._load_dojo_step()
         self.screen_state = ScreenState.IN_GAME
 
+    def cycle_dojo_ai_mode(self) -> None:
+        self.dojo_ai_mode_idx = (self.dojo_ai_mode_idx + 1) % len(DOJO_AI_MODES)
+        preset, _lbl = DOJO_AI_MODES[self.dojo_ai_mode_idx]
+        self._custom_opponent = RuleFSMAgent(style=preset, seed=850 + self.dojo_ai_mode_idx)
+        self._custom_opponent.reset()
+
+    def refill_dojo_resources(self) -> None:
+        for f in self.engine.fighters:
+            f.hp = f.max_hp
+            f.stamina = f.max_stamina
+            f.rage = f.max_rage
+            f.break_cd = 0
+            f.grapple_charges = f.grapple_max_charges
+            f.grapple_cd = 0
+            f.heal_charges = 3
+            f.chill_ticks = 0
+            f.burn_ticks = 0
+            f.silence_ticks = 0
+            f.frozen_ticks = 0
+            f.ice_block_ticks = 0
+            f.tether_ticks = 0
+        self._arena = self.engine.get_snapshot()
+
     def _load_dojo_step(self) -> None:
         step = self.dojo.current_step
         self._start_floor = 0
         self.ai_mode = AIMode.RULE_FSM
-        self._custom_opponent = RuleFSMAgent(style=step.bot_preset, seed=800 + step.step_num)
+        preset, _lbl = DOJO_AI_MODES[self.dojo_ai_mode_idx]
+        self._custom_opponent = RuleFSMAgent(style=preset, seed=800 + step.step_num + self.dojo_ai_mode_idx * 10)
         self._arena = self.engine.reset(
             single_round=True,
             start_floor=0,
             multi_floor=True,
-            boss_aegis=200.0 if step.step_num == 2 else 0.0,
+            boss_aegis=200.0 if (step.step_num == 2 or preset == "dojo_dummy") else 0.0,
             p1_hero=self.player_hero_id,
             p1_weapon=self.player_weapon_id,
+            p2_hero="ning_hongye",
+            p2_weapon="hengdao",
+            p2_name="训练木桩" if preset == "dojo_dummy" else "道场陪练",
         )
-        self._ready_ticks = 20 if not self.headless else 0
+        if preset == "dojo_dummy":
+            # Start Dojo dummy mode with full rage so user can test V ultimates & F skills immediately!
+            self.refill_dojo_resources()
+        self._ready_ticks = 0 if (self.headless or preset == "dojo_dummy") else 20
         self._stage_clear_delay = 0
         self._defeat_xp_awarded = False
         self._review_requested_for_match = False
@@ -483,6 +520,10 @@ class GameApp:
             stage_req_level=self.showdown.current_stage.req_level if self.game_mode == GameMode.SHOWDOWN_PVE else 1,
             level_suppression_gap=self._current_suppression_gap if self.game_mode == GameMode.SHOWDOWN_PVE else 0,
             stage_clear_delay=self._stage_clear_delay,
+            dojo_ai_mode_idx=self.dojo_ai_mode_idx,
+            dojo_ai_mode_label=DOJO_AI_MODES[self.dojo_ai_mode_idx][1],
+            dojo_hero_id=self.player_hero_id,
+            dojo_weapon_id=self.player_weapon_id,
         )
 
     # ------------------------------------------------------------------
@@ -495,7 +536,17 @@ class GameApp:
             self._running = False
         elif act_name == "open_showdown_hub":
             self._prev_screen = self.screen_state
+            self.screens.selected_stage_idx = self.showdown.stage_idx
             self.screen_state = ScreenState.SHOWDOWN_HUB
+        elif act_name == "open_showdown_prep":
+            idx = int(payload.get("stage_idx", -1))
+            target = self.showdown.stage_idx if idx < 0 else idx
+            if self.showdown.can_enter_stage(target):
+                self.showdown.stage_idx = target
+                self.screens.selected_stage_idx = target
+                self.screen_state = ScreenState.SHOWDOWN_PREP
+            else:
+                self.screen_state = ScreenState.SHOWDOWN_HUB
         elif act_name == "select_hero":
             hid = str(payload.get("hero_id", DEFAULT_HERO_ID))
             self.player_hero_id = hid
@@ -607,13 +658,39 @@ class GameApp:
             return self._arena
 
         # Active IN_GAME mode
-        # Dojo Tab skip shortcut
+        # Dojo interactive bar clicks + Tab skip shortcut
         if self.game_mode == GameMode.DOJO_TUTORIAL:
+            filtered_events = []
             for ev in events:
                 if ev.type == pygame.KEYDOWN and ev.key == pygame.K_TAB:
                     self.dojo.skip_step()
                     if not self.dojo.completed:
                         self._load_dojo_step()
+                    continue
+                if ev.type == pygame.MOUSEBUTTONDOWN and ev.button == 1:
+                    pos = tuple(ev.pos) if hasattr(ev, "pos") else self.input_handler.get_mouse_pos()
+                    clicked_dojo = False
+                    for rect, act, payload in self.renderer.dojo_buttons:
+                        if rect.collidepoint(pos):
+                            self.sound.play("ui_click")
+                            if act == "dojo_cycle_ai":
+                                self.cycle_dojo_ai_mode()
+                            elif act == "dojo_hero":
+                                self.player_hero_id = str(payload["hero_id"])
+                                self.screens.setup_hero_id = self.player_hero_id
+                                self._load_dojo_step()
+                            elif act == "dojo_weapon":
+                                self.player_weapon_id = str(payload["weapon_id"])
+                                self.screens.setup_weapon_id = self.player_weapon_id
+                                self._load_dojo_step()
+                            elif act == "dojo_refill":
+                                self.refill_dojo_resources()
+                            clicked_dojo = True
+                            break
+                    if clicked_dojo:
+                        continue
+                filtered_events.append(ev)
+            events = filtered_events
 
         step_inc = 0.35 if self.slow_motion else 1.0
         will_step_sim = (self._sim_accumulator + step_inc) >= 1.0
@@ -651,6 +728,12 @@ class GameApp:
             fair_agent = self._opponents[AIMode.FAIR_200MS_PPO]
             if isinstance(fair_agent, Fair200msPPOAgent):
                 fair_agent.set_dda_enabled(self.dda_enabled)
+        if flags.toggle_dojo_ai and self.game_mode == GameMode.DOJO_TUTORIAL:
+            self.sound.play("ui_click")
+            self.cycle_dojo_ai_mode()
+        if flags.dojo_refill and self.game_mode == GameMode.DOJO_TUTORIAL:
+            self.sound.play("heal_complete")
+            self.refill_dojo_resources()
         if flags.restart:
             self.restart_match()
             self.renderer.render(self._arena, [], self._build_telemetry(), screen=self.screen)
@@ -772,13 +855,13 @@ class GameApp:
                     if isinstance(opp, Fair200msPPOAgent):
                         opp.record_events(tick_events, opp_id=0, ai_id=1)
 
-                # Dojo tutorial: keep player immortal & auto-advance steps!
+                # Dojo tutorial: keep player immortal; only auto-advance steps when AI drill active!
                 if self.game_mode == GameMode.DOJO_TUTORIAL:
                     if self.engine.fighters[0].hp < 400.0:
                         self.engine.fighters[0].hp = 900.0
                     if self.engine.fighters[1].hp < 250.0:
                         self.engine.fighters[1].hp = 850.0
-                    if tick_events and self.dojo.observe_events(tick_events):
+                    if self.dojo_ai_mode_idx != 0 and tick_events and self.dojo.observe_events(tick_events):
                         self.sound.play("heal_complete")
                         if not self.dojo.completed:
                             self._load_dojo_step()

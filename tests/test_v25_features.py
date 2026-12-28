@@ -294,7 +294,7 @@ def test_zero_pygame_import_in_core_engine_ai_coach_and_lazy_audio() -> None:
         "import blade_mind.core, blade_mind.engine, blade_mind.ai, blade_mind.coach; "
         "from blade_mind.client.audio import _recipes; "
         "assert 'pygame' not in sys.modules, 'pygame leaked!'; "
-        "assert len(_recipes()) == 32, f'Expected 32 SFX, got {len(_recipes())}'"
+        "assert len(_recipes()) == 35, f'Expected 35 SFX, got {len(_recipes())}'"
     )
     res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr

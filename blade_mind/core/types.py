@@ -91,6 +91,7 @@ class ScreenState(IntEnum):
     PAUSE = 5
     SOULJADE_PICK = 6
     SHOWDOWN_HUB = 7
+    SHOWDOWN_PREP = 8
 
 
 class PlayerStyle(IntEnum):
@@ -137,6 +138,12 @@ class EventType(IntEnum):
     AEGIS_BROKEN = 29
     SHRINE_PICKUP = 30
     CHUANG_BU = 31
+    HERO_TETHER_LOCK = 32
+    HERO_TETHER_DETONATE = 33
+    HERO_TETHER_BREAK = 34
+    FIREBALL_HIT = 35
+    ICE_SHATTER = 36
+    FROST_DASH = 37
 
 
 @dataclass(frozen=True)
@@ -161,6 +168,24 @@ class GrappleSnapshot:
     tip_x: float = 0.0
     tip_y: float = 0.0
     pillar_idx: int = -1
+
+
+@dataclass(frozen=True)
+class ProjectileSnapshot:
+    """Immutable snapshot of a hero skill projectile (fireball / kunlun wave)."""
+
+    proj_id: int
+    owner_id: int
+    kind: str           # "fireball" | "kunlun_wave"
+    floor: int
+    x: float
+    y: float
+    vx: float
+    vy: float
+    radius: float
+    life_ticks: int
+    max_life: int
+    facing: float
 
 
 @dataclass(frozen=True)
@@ -252,6 +277,12 @@ class FighterSnapshot:
     silence_ticks: int = 0
     chuangbu_cd: int = 0
     chuangbu_was_charging: bool = False
+    # v3.2 authentic hero signature mechanics
+    ice_block_ticks: int = 0        # 顾清寒「冰心诀」hexagonal crystal shield
+    ice_dash_charges: int = 0       # 顾清寒「冰寒飞影」2-charge 飞影剑 charges
+    frozen_ticks: int = 0           # 顾清寒 frozen solid statue lock
+    tether_ticks: int = 0           # 宁红夜「赤练无明」active serpent-eye tether countdown
+    tether_broken_ticks: int = 0    # Brief visual flash when LOS snaps the tether
 
 
 @dataclass(frozen=True)
@@ -288,6 +319,7 @@ class ArenaSnapshot:
     blooms: Tuple[SoulBloomSnapshot, ...] = ()
     shrines: Tuple[BladeShrineSnapshot, ...] = ()
     max_unlocked_floor: int = 5
+    projectiles: Tuple[ProjectileSnapshot, ...] = ()
 
 
 @dataclass
@@ -397,3 +429,8 @@ class TelemetrySnapshot:
     stage_req_level: int = 1
     level_suppression_gap: int = 0
     stage_clear_delay: int = 0
+    # v3.2 Dojo interactive training room telemetry
+    dojo_ai_mode_idx: int = 0
+    dojo_ai_mode_label: str = ""
+    dojo_hero_id: str = "ning_hongye"
+    dojo_weapon_id: str = "hengdao"

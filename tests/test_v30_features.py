@@ -199,15 +199,26 @@ def test_all_three_heroes_unique_f_and_v_skills() -> None:
         eng.step(ActionCommand(MoveDir.IDLE, CombatAction.BREAK_F if t == 0 else CombatAction.NONE), ActionCommand())
     assert eng.fighters[1].burn_ticks > 0
 
-    # 3. 顾清寒 F 冰心诀 -> heal HP + restore stamina + chill_ticks
+    # 3. 顾清寒 F 冰心诀 -> 1.2s hexagonal ice cocoon (damage immunity + HoT + cleanse + shatter chill!)
     eng.reset(seed=304, single_round=True, multi_floor=False, p1_hero="gu_qinghan")
     eng.fighters[0].x, eng.fighters[1].x = 460.0, 520.0
     eng.fighters[0].hp = 600.0
     eng.fighters[0].stamina = 40.0
-    for t in range(16):
+    eng.fighters[0].burn_ticks = 90
+    for t in range(12):
         eng.step(ActionCommand(MoveDir.IDLE, CombatAction.BREAK_F if t == 0 else CombatAction.NONE), ActionCommand())
-    assert eng.fighters[0].hp > 680.0
-    assert eng.fighters[0].stamina > 60.0
+    assert eng.fighters[0].ice_block_ticks > 0
+    assert eng.fighters[0].burn_ticks == 0  # Cleansed!
+    hp_cocoon = eng.fighters[0].hp
+    # Incoming attack during ice cocoon deals ZERO damage!
+    eng.step(ActionCommand(), ActionCommand(MoveDir.IDLE, CombatAction.WHITE_ATTACK))
+    assert eng.fighters[0].hp >= hp_cocoon
+    # Let cocoon finish & shatter -> heals ~120 HP, restores ~40 stamina, chills nearby enemy!
+    for _ in range(70):
+        eng.step(ActionCommand(), ActionCommand())
+    assert eng.fighters[0].ice_block_ticks == 0
+    assert eng.fighters[0].hp > 700.0
+    assert eng.fighters[0].stamina > 70.0
     assert eng.fighters[1].chill_ticks > 0
     assert eng.fighters[1].speed_mult < 0.80
 

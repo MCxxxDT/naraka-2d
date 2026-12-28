@@ -96,6 +96,12 @@ class Fighter:
         self.chuangbu_was_charging: bool = False
         self.multi_hits_done: int = 0
         self.base_dmg_mult: float = 1.0
+        # v3.2 hero signature mechanics
+        self.ice_block_ticks: int = 0
+        self.ice_dash_charges: int = 0
+        self.frozen_ticks: int = 0
+        self.tether_ticks: int = 0
+        self.tether_broken_ticks: int = 0
 
         self.parry_active: bool = False
         self.parry_recovery: bool = False
@@ -155,6 +161,11 @@ class Fighter:
         self.chuangbu_cd = 0
         self.chuangbu_was_charging = False
         self.multi_hits_done = 0
+        self.ice_block_ticks = 0
+        self.ice_dash_charges = 0
+        self.frozen_ticks = 0
+        self.tether_ticks = 0
+        self.tether_broken_ticks = 0
         self.x = x
         self.y = y
         self.vx = 0.0
@@ -415,4 +426,9 @@ class Fighter:
             silence_ticks=self.silence_ticks,
             chuangbu_cd=self.chuangbu_cd,
             chuangbu_was_charging=self.chuangbu_was_charging,
+            ice_block_ticks=self.ice_block_ticks,
+            ice_dash_charges=self.ice_dash_charges,
+            frozen_ticks=self.frozen_ticks,
+            tether_ticks=self.tether_ticks,
+            tether_broken_ticks=self.tether_broken_ticks,
         )

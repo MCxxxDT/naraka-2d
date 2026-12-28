@@ -89,6 +89,7 @@ class GameScreens:
         self.setup_spectator: bool = False
         self.setup_hero_id: str = DEFAULT_HERO_ID
         self.setup_weapon_id: str = DEFAULT_WEAPON_ID
+        self.selected_stage_idx: int = 0
 
         # Anti-misclick lock timer upon entering SOULJADE_PICK
         self._souljade_lock_ticks: int = 0
@@ -344,9 +345,14 @@ class GameScreens:
                         return MenuAction("quit")
                 elif state == ScreenState.SHOWDOWN_HUB:
                     if k == pygame.K_RETURN:
-                        return MenuAction("launch_showdown_stage", {"stage_idx": -1})
+                        return MenuAction("open_showdown_prep", {"stage_idx": -1})
                     if k == pygame.K_ESCAPE:
                         return MenuAction("back_menu")
+                elif state == ScreenState.SHOWDOWN_PREP:
+                    if k == pygame.K_RETURN:
+                        return MenuAction("launch_showdown_stage", {"stage_idx": self.selected_stage_idx})
+                    if k == pygame.K_ESCAPE:
+                        return MenuAction("open_showdown_hub")
                 elif state == ScreenState.DUEL_SETUP:
                     if k == pygame.K_RETURN:
                         return self._emit_start_duel()
@@ -451,6 +457,8 @@ class GameScreens:
             self._render_main_menu(screen)
         elif state == ScreenState.SHOWDOWN_HUB:
             self._render_showdown_hub(screen, showdown_campaign, selected_hero_id, selected_weapon_id)
+        elif state == ScreenState.SHOWDOWN_PREP:
+            self._render_showdown_prep(screen, showdown_campaign, selected_hero_id, selected_weapon_id)
         elif state == ScreenState.DUEL_SETUP:
             self._render_duel_setup(screen)
         elif state == ScreenState.CODEX:
@@ -570,35 +578,21 @@ class GameScreens:
         )
         self._draw_text(
             screen,
-            "BLADE-MIND v3.1",
+            "BLADE-MIND v3.2",
             12, (118, 114, 108), (WINDOW_WIDTH - 28, WINDOW_HEIGHT - 34), "topright", "ui", True,
         )
 
     # ------------------------------------------------------------------
-    # SHOWDOWN HUB (Hero 3-pick + Chinese Weapon 3-pick + XP/Level Gates!)
+    # SHOWDOWN STEP 1: STAGE SELECT (2x3 Spacious Sunset Pavilion Grid)
     # ------------------------------------------------------------------
-    def _render_showdown_hub(
-        self,
-        screen: pygame.Surface,
-        camp: Optional[ShowdownCampaign],
-        sel_hero: str,
-        sel_weapon: str,
-    ) -> None:
-        screen.blit(self._get_sub_bg(), (0, 0))
-        self._draw_ambient_fx(screen)
-
-        if camp is None:
-            camp = ShowdownCampaign()
-
-        # Header
-        self._draw_text(screen, "征 神 之 路  ·  落 日 武 阁", 38, C["ink_dark"], (54, 24), "topleft", "brush", True)
-        # Level & XP summary pill top-right
-        lv_r = pygame.Rect(WINDOW_WIDTH - 396, 26, 344, 48)
+    def _draw_showdown_header(self, screen: pygame.Surface, title: str, camp: ShowdownCampaign) -> None:
+        self._draw_text(screen, title, 36, C["ink_dark"], (54, 24), "topleft", "brush", True)
+        lv_r = pygame.Rect(WINDOW_WIDTH - 404, 24, 350, 48)
         pygame.draw.rect(screen, (18, 22, 30), lv_r, border_radius=4)
         pygame.draw.rect(screen, C["ochre_gold"], lv_r, 1, border_radius=4)
         self._draw_text(screen, f"Lv.{camp.player_level}", 22, C["blue_tier2"], (lv_r.x + 14, lv_r.centery), "midleft", "brush", True)
         xp_f = camp.player_xp / max(1, camp.next_level_xp)
-        bar = pygame.Rect(lv_r.x + 76, lv_r.y + 12, 160, 10)
+        bar = pygame.Rect(lv_r.x + 76, lv_r.y + 12, 166, 10)
         pygame.draw.rect(screen, (28, 32, 42), bar, border_radius=5)
         if xp_f > 0:
             pygame.draw.rect(screen, C["ochre_gold"], (bar.x, bar.y, int(bar.w * min(1.0, xp_f)), bar.h), border_radius=5)
@@ -609,131 +603,77 @@ class GameScreens:
             11, C["ink_dark"], (lv_r.x + 76, lv_r.y + 34), "midleft", "ui", True,
         )
         self._draw_text(screen, f"{camp.player_xp}/{camp.next_level_xp} XP", 11, C["ink_mid"], (lv_r.right - 12, lv_r.y + 17), "midright", "ui", True)
-
         pygame.draw.line(screen, C["ink_light"], (52, 82), (WINDOW_WIDTH - 52, 82), 1)
 
-        # ---- Column 1: 3 Authentic Naraka Heroes ----
-        c1_x, c1_w = 50, 340
-        self._draw_text(screen, "一、择一英雄（独立 F / V 技能）", 15, C["ochre_gold"], (c1_x, 96), "topleft", "ui", True)
-        hy = 126
-        for hs in HERO_CATALOG:
-            r = pygame.Rect(c1_x, hy, c1_w, 152)
-            sel = hs.hero_id == sel_hero
-            hov = r.collidepoint(self._mouse_pos)
-            self._buttons.append((r, "select_hero", {"hero_id": hs.hero_id}))
-            self._draw_glass_panel(screen, r, alpha=232 if sel else (210 if hov else 188))
-            if sel or hov:
-                pygame.draw.rect(screen, hs.accent_color if sel else C["ink_light"], r, 2 if sel else 1, border_radius=4)
-            draw_hero_portrait(screen, hs.hero_id, (r.x + 48, r.y + 52), size=62, ring_color=hs.accent_color)
-            self._draw_text(screen, hs.name, 26, C["ink_dark"], (r.x + 92, r.y + 18), "topleft", "brush", True)
-            self._draw_text(screen, hs.role, 12, hs.accent_color, (r.x + 92, r.y + 48), "topleft", "ui", True)
-            self._draw_text(screen, hs.title, 11, C["ink_mid"], (r.x + 92, r.y + 66), "topleft", "ui")
-            pygame.draw.line(screen, (64, 68, 82), (r.x + 14, r.y + 92), (r.right - 14, r.y + 92), 1)
-            f_short = {
-                "ning_hongye": "拆火震退 · 封禁 F/V 并压精 2.8s",
-                "ji_canghai": "炎爆强击飞 · 灼烧 4s (12伤/0.5s)",
-                "gu_qinghan": "回 110 HP/35 精 · 冰障 + 冰缓 3s",
-            }.get(hs.hero_id, hs.f_desc)
-            v_short = {
-                "ning_hongye": "8s 蛇眼大阵 · 全伤 +22% · 移速 +18%",
-                "ji_canghai": "7.5s 烈焰 · 125伤+4s 灼烧 · 移速 +32%",
-                "gu_qinghan": "冰影疾冲 135px · 9s 觉醒 · 冰缓 4s",
-            }.get(hs.hero_id, hs.v_desc)
-            self._draw_text(screen, f"F {hs.f_name}：{f_short}", 11, C["ink_dark"], (r.x + 14, r.y + 101), "topleft", "ui")
-            self._draw_text(screen, f"V {hs.v_name}：{v_short}", 11, C["ink_mid"], (r.x + 14, r.y + 123), "topleft", "ui")
-            if sel:
-                tag = pygame.Rect(r.right - 56, r.y + 12, 44, 20)
-                pygame.draw.rect(screen, hs.accent_color, tag, border_radius=3)
-                self._draw_text(screen, "已选", 11, (14, 16, 22), tag.center, "center", "ui", True)
-            hy += 164
+    def _render_showdown_hub(
+        self,
+        screen: pygame.Surface,
+        camp: Optional[ShowdownCampaign],
+        sel_hero: str,
+        sel_weapon: str,
+    ) -> None:
+        screen.blit(self._get_sub_bg(), (0, 0))
+        self._draw_ambient_fx(screen)
+        if camp is None:
+            camp = ShowdownCampaign()
 
-        # ---- Column 2: 3 Authentic Chinese Weapons ----
-        c2_x, c2_w = 414, 340
-        self._draw_text(screen, "二、择一神兵（复刻永劫机制）", 15, C["ochre_gold"], (c2_x, 96), "topleft", "ui", True)
-        wy = 126
-        stats_map = {
-            "hengdao": (0.68, 0.72, 0.68),
-            "spear": (0.98, 0.56, 0.94),
-            "fist_blade": (0.48, 0.98, 0.72),
-        }
-        for ws in WEAPON_CATALOG:
-            r = pygame.Rect(c2_x, wy, c2_w, 152)
-            sel = ws.weapon_id == sel_weapon
-            hov = r.collidepoint(self._mouse_pos)
-            self._buttons.append((r, "select_weapon", {"weapon_id": ws.weapon_id}))
-            self._draw_glass_panel(screen, r, alpha=232 if sel else (210 if hov else 188))
-            if sel or hov:
-                pygame.draw.rect(screen, ws.accent if sel else C["ink_light"], r, 2 if sel else 1, border_radius=4)
-            # Emblem square
-            em = pygame.Rect(r.x + 16, r.y + 16, 48, 48)
-            pygame.draw.rect(screen, (32, 36, 48), em, border_radius=4)
-            pygame.draw.rect(screen, ws.accent, em, 2, border_radius=4)
-            self._draw_text(screen, ws.short_tag, 26, ws.accent, em.center, "center", "brush", True)
-            self._draw_text(screen, ws.name, 26, C["ink_dark"], (r.x + 76, r.y + 14), "topleft", "brush", True)
-            self._draw_text(screen, f"特性 · {ws.trait_name}", 12, ws.accent, (r.x + 76, r.y + 45), "topleft", "ui", True)
-            desc_lns = self._wrap_text(ws.trait_desc, 11, r.w - 30, "ui", 2)
-            for li, ln in enumerate(desc_lns):
-                self._draw_text(screen, ln, 11, C["ink_mid"], (r.x + 16, r.y + 72 + li * 16), "topleft", "ui")
-            rng_v, spd_v, aeg_v = stats_map.get(ws.weapon_id, (0.7, 0.7, 0.7))
-            for k, (sn, sv) in enumerate((("射程", rng_v), ("攻速", spd_v), ("破罡", aeg_v))):
-                bx = r.x + 16 + k * 106
-                self._draw_text(screen, sn, 10, C["ink_mid"], (bx, r.y + 112), "topleft", "ui")
-                br = pygame.Rect(bx, r.y + 128, 92, 7)
-                pygame.draw.rect(screen, (28, 32, 42), br, border_radius=3)
-                pygame.draw.rect(screen, ws.accent, (br.x, br.y, int(br.w * sv), br.h), border_radius=3)
-            if sel:
-                tag = pygame.Rect(r.right - 56, r.y + 12, 44, 20)
-                pygame.draw.rect(screen, ws.accent, tag, border_radius=3)
-                self._draw_text(screen, "已选", 11, (14, 16, 22), tag.center, "center", "ui", True)
-            wy += 164
+        self._draw_showdown_header(screen, "征 神 之 路  ·  择 关 登 阁", camp)
+        self._draw_text(
+            screen,
+            "第一步：先选择挑战关卡，进入战前整备再择英雄与神兵（已解锁关卡可反复重刷升级）",
+            14, C["ochre_gold"], (54, 96), "topleft", "ui", True,
+        )
 
-        # ---- Column 3: 6-Stage Progression & Level Gates ----
-        c3_x, c3_w = 778, 452
-        self._draw_text(screen, "三、六层闯关（可重刷已解锁关卡升级）", 15, C["ochre_gold"], (c3_x, 96), "topleft", "ui", True)
-        sy = 126
+        # Spacious 2x3 Stage Grid
+        cols, cw, ch, gx, gy = 3, 376, 198, 24, 22
+        x0 = (WINDOW_WIDTH - (cols * cw + (cols - 1) * gx)) // 2
+        y0 = 132
         for idx, st in enumerate(SHOWDOWN_STAGES):
+            row, col = divmod(idx, cols)
+            r = pygame.Rect(x0 + col * (cw + gx), y0 + row * (ch + gy), cw, ch)
             status, gap, _p1m, _bm = camp.check_stage_access(idx)
             playable = status in ("ok", "suppressed")
-            r = pygame.Rect(c3_x, sy, c3_w, 72)
             hov = r.collidepoint(self._mouse_pos) and playable
-            self._buttons.append((r, "launch_showdown_stage" if playable else "noop_locked", {"stage_idx": idx}))
-            is_cur = idx == camp.stage_idx
-            self._draw_glass_panel(screen, r, alpha=228 if hov else (210 if playable else 142))
+            self._buttons.append((r, "open_showdown_prep" if playable else "noop_locked", {"stage_idx": idx}))
+            is_cur = idx == self.selected_stage_idx
+            self._draw_glass_panel(screen, r, alpha=232 if hov else (210 if playable else 138))
             if status == "ok":
-                b_col = C["hp_green"]
-                s_txt = f"推荐 Lv.{st.req_level} · 可迎战"
+                b_col, s_txt = C["hp_green"], f"推荐 Lv.{st.req_level} · 可迎战"
             elif status == "suppressed":
-                b_col = C["dodge_gold"]
-                s_txt = f"越级 -{gap}级 · 软压制"
+                b_col, s_txt = C["dodge_gold"], f"越级 -{gap}级 · 软压制"
             elif status == "hard_locked":
-                b_col = C["red_parry"]
-                s_txt = f"等级锁 · 需 Lv.{max(1, st.req_level - 5)} 先练级"
+                b_col, s_txt = C["red_parry"], f"等级锁 · 需 Lv.{max(1, st.req_level - 5)}"
             else:
-                b_col = (128, 108, 92)
-                s_txt = f"未解锁 · 先破第 {idx} 关"
+                b_col, s_txt = (128, 108, 92), f"未解锁 · 先破第 {idx} 关"
             if hov or (is_cur and playable):
                 pygame.draw.rect(screen, b_col, r, 2 if hov else 1, border_radius=4)
 
             bh = get_hero_spec(st.boss_hero_id)
             bw = get_weapon_spec(st.boss_weapon_id)
-            draw_hero_portrait(screen, st.boss_hero_id, (r.x + 36, r.centery), size=42, ring_color=b_col if playable else (88, 76, 68))
+            draw_hero_portrait(screen, st.boss_hero_id, (r.x + 52, r.y + 56), size=62, ring_color=b_col if playable else (88, 76, 68))
             self._draw_text(
-                screen,
-                f"第 {st.stage_index} 关 · {st.boss_name}",
-                17, C["ink_dark"] if playable else (136, 130, 126), (r.x + 68, r.y + 12), "topleft", "brush", True,
+                screen, f"第 {st.stage_index} 关 · {st.boss_name}",
+                22, C["ink_dark"] if playable else (136, 130, 126), (r.x + 96, r.y + 22), "topleft", "brush", True,
             )
             self._draw_text(
-                screen,
-                f"{FLOOR_LAYOUTS[st.floor_id].short_tag} · {bh.name}({bw.name}) · 罡{int(st.boss_aegis)}",
-                11, C["ink_mid"] if playable else (106, 100, 96), (r.x + 68, r.y + 40), "topleft", "ui",
+                screen, f"{FLOOR_LAYOUTS[st.floor_id].name_cn}",
+                12, b_col if playable else (112, 104, 98), (r.x + 96, r.y + 54), "topleft", "ui", True,
             )
-            badge = pygame.Rect(r.right - 148, r.y + 14, 134, 22)
-            pygame.draw.rect(screen, (26, 28, 36), badge, border_radius=3)
+            self._draw_text(
+                screen, f"{bh.name} · {bw.name} · HP {int(st.boss_hp)} · 罡 {int(st.boss_aegis)}",
+                11, C["ink_mid"] if playable else (106, 100, 96), (r.x + 96, r.y + 74), "topleft", "ui",
+            )
+            pygame.draw.line(screen, (62, 66, 80), (r.x + 18, r.y + 102), (r.right - 18, r.y + 102), 1)
+            intro_lns = self._wrap_text(st.intro_line, 12, r.w - 36, "ui", 2)
+            for li, ln in enumerate(intro_lns):
+                self._draw_text(screen, ln, 12, C["ink_mid"] if playable else (108, 102, 98), (r.x + 18, r.y + 114 + li * 18), "topleft", "ui")
+
+            badge = pygame.Rect(r.x + 18, r.bottom - 38, 152, 24)
+            pygame.draw.rect(screen, (24, 26, 34), badge, border_radius=3)
             pygame.draw.rect(screen, b_col, badge, 1, border_radius=3)
-            self._draw_text(screen, s_txt, 10, b_col, badge.center, "center", "ui", True)
+            self._draw_text(screen, s_txt, 11, b_col, badge.center, "center", "ui", True)
             if playable:
-                self._draw_text(screen, "点击出战 →", 11, (238, 198, 146) if hov else C["ink_mid"], (r.right - 16, r.y + 46), "topright", "ui", hov)
-            sy += 79
+                self._draw_text(screen, "进入整备 →", 12, (246, 206, 152) if hov else C["ink_dark"], (r.right - 18, r.bottom - 26), "midright", "ui", True)
 
         # Cross-stage boss scouting note + owned Souljades summary
         jade_names = " · ".join(j.name for j in SOULJADE_CATALOG if j.jade_id in camp.owned_jades)
@@ -747,12 +687,126 @@ class GameScreens:
                 f"首领研读({camp.habit_profile.rounds_observed}局)：{camp.habit_profile.get_adaptation_summary()}  |  {jade_line}",
                 11, WINDOW_WIDTH - 104, "ui", 1,
             )[0]
-            self._draw_text(screen, note, 11, (246, 166, 148), (52, 608), "topleft", "ui", True)
+            self._draw_text(screen, note, 11, (246, 166, 148), (52, 588), "topleft", "ui", True)
         else:
-            self._draw_text(screen, jade_line, 11, C["ochre_gold"], (52, 608), "topleft", "ui", True)
+            self._draw_text(screen, jade_line, 11, C["ochre_gold"], (52, 588), "topleft", "ui", True)
 
-        self._reg_btn(screen, pygame.Rect(52, 642, 196, 46), "返回主页 [ESC]", "back_menu", font_size=15)
-        self._reg_btn(screen, pygame.Rect(WINDOW_WIDTH - 280, 642, 228, 46), "踏入当前关 [Enter]", "launch_showdown_stage", {"stage_idx": -1}, primary=True, font_size=16)
+        self._reg_btn(screen, pygame.Rect(52, 634, 196, 46), "返回主页 [ESC]", "back_menu", font_size=15)
+        sel_cur = max(0, min(len(SHOWDOWN_STAGES) - 1, self.selected_stage_idx))
+        btn_lbl = f"整备第 {sel_cur + 1} 关 [Enter]" if camp.can_enter_stage(sel_cur) else "进入当前关整备 [Enter]"
+        self._reg_btn(screen, pygame.Rect(WINDOW_WIDTH - 296, 634, 244, 46), btn_lbl, "open_showdown_prep", {"stage_idx": -1}, primary=True, font_size=16)
+
+    # ------------------------------------------------------------------
+    # SHOWDOWN STEP 2: STAGE PREP (Boss Briefing + Hero & Weapon Cards!)
+    # ------------------------------------------------------------------
+    def _render_showdown_prep(
+        self,
+        screen: pygame.Surface,
+        camp: Optional[ShowdownCampaign],
+        sel_hero: str,
+        sel_weapon: str,
+    ) -> None:
+        screen.blit(self._get_sub_bg(), (0, 0))
+        self._draw_ambient_fx(screen)
+        if camp is None:
+            camp = ShowdownCampaign()
+
+        s_idx = max(0, min(len(SHOWDOWN_STAGES) - 1, self.selected_stage_idx))
+        st = SHOWDOWN_STAGES[s_idx]
+        status, gap, _p1m, _bm = camp.check_stage_access(s_idx)
+        bh = get_hero_spec(st.boss_hero_id)
+        bw = get_weapon_spec(st.boss_weapon_id)
+
+        self._draw_showdown_header(screen, f"战 前 整 备  ·  第 {st.stage_index} 关 {st.boss_name}", camp)
+
+        # Top Boss Briefing Banner
+        brief = pygame.Rect(52, 98, WINDOW_WIDTH - 104, 88)
+        self._draw_glass_panel(screen, brief, alpha=216)
+        b_col = C["dodge_gold"] if status == "suppressed" else (C["hp_green"] if status == "ok" else C["red_parry"])
+        draw_hero_portrait(screen, st.boss_hero_id, (brief.x + 48, brief.centery), size=58, ring_color=b_col)
+        self._draw_text(screen, f"迎战首领：{st.boss_name}（{bh.name} · {bw.name}）", 20, C["ink_dark"], (brief.x + 92, brief.y + 18), "topleft", "brush", True)
+        self._draw_text(screen, f"{FLOOR_LAYOUTS[st.floor_id].name_cn} · 气血 {int(st.boss_hp)} · 罡气 {int(st.boss_aegis)} · 推荐 Lv.{st.req_level}", 12, b_col, (brief.x + 92, brief.y + 46), "topleft", "ui", True)
+        self._draw_text(screen, st.intro_line, 12, C["ink_mid"], (brief.x + 92, brief.y + 64), "topleft", "ui")
+        if status == "suppressed":
+            wb = pygame.Rect(brief.right - 208, brief.y + 18, 190, 26)
+            pygame.draw.rect(screen, (96, 26, 24), wb, border_radius=3)
+            pygame.draw.rect(screen, C["dodge_gold"], wb, 1, border_radius=3)
+            self._draw_text(screen, f"越级 -{gap} 级 · 存在等级压制", 11, C["blue_tier2"], wb.center, "center", "ui", True)
+        if camp.habit_profile.rounds_observed > 0:
+            self._draw_text(screen, f"首领习战：{camp.habit_profile.get_adaptation_summary()}", 11, (246, 166, 148), (brief.right - 18, brief.bottom - 20), "midright", "ui", True)
+
+        # Two Spacious Columns: Heroes (left) & Weapons (right)
+        col_w = 572
+        lx, rx = 52, WINDOW_WIDTH - 52 - col_w
+        self._draw_text(screen, "一、择一英雄（独立 F / V 机制）", 15, C["ochre_gold"], (lx, 202), "topleft", "ui", True)
+        hy = 230
+        for hs in HERO_CATALOG:
+            r = pygame.Rect(lx, hy, col_w, 114)
+            sel = hs.hero_id == sel_hero
+            hov = r.collidepoint(self._mouse_pos)
+            self._buttons.append((r, "select_hero", {"hero_id": hs.hero_id}))
+            self._draw_glass_panel(screen, r, alpha=234 if sel else (210 if hov else 188))
+            if sel or hov:
+                pygame.draw.rect(screen, hs.accent_color if sel else C["ink_light"], r, 2 if sel else 1, border_radius=4)
+            draw_hero_portrait(screen, hs.hero_id, (r.x + 48, r.centery), size=62, ring_color=hs.accent_color)
+            self._draw_text(screen, hs.name, 26, C["ink_dark"], (r.x + 92, r.y + 12), "topleft", "brush", True)
+            self._draw_text(screen, hs.role, 12, hs.accent_color, (r.x + 186, r.y + 20), "topleft", "ui", True)
+            f_ln = self._wrap_text(f"F {hs.f_name}：{hs.f_desc}", 11, r.w - 114, "ui", 1)[0]
+            v_ln = self._wrap_text(f"V {hs.v_name}：{hs.v_desc}", 11, r.w - 114, "ui", 1)[0]
+            self._draw_text(screen, f_ln, 11, C["ink_dark"], (r.x + 92, r.y + 52), "topleft", "ui")
+            self._draw_text(screen, v_ln, 11, C["ink_mid"], (r.x + 92, r.y + 76), "topleft", "ui")
+            if sel:
+                tag = pygame.Rect(r.right - 56, r.y + 12, 44, 20)
+                pygame.draw.rect(screen, hs.accent_color, tag, border_radius=3)
+                self._draw_text(screen, "已选", 11, (14, 16, 22), tag.center, "center", "ui", True)
+            hy += 126
+
+        self._draw_text(screen, "二、择一中式神兵（复刻永劫机制）", 15, C["ochre_gold"], (rx, 202), "topleft", "ui", True)
+        wy = 230
+        stats_map = {
+            "hengdao": (0.68, 0.72, 0.68),
+            "spear": (0.98, 0.56, 0.94),
+            "fist_blade": (0.48, 0.98, 0.72),
+        }
+        for ws in WEAPON_CATALOG:
+            r = pygame.Rect(rx, wy, col_w, 114)
+            sel = ws.weapon_id == sel_weapon
+            hov = r.collidepoint(self._mouse_pos)
+            self._buttons.append((r, "select_weapon", {"weapon_id": ws.weapon_id}))
+            self._draw_glass_panel(screen, r, alpha=234 if sel else (210 if hov else 188))
+            if sel or hov:
+                pygame.draw.rect(screen, ws.accent if sel else C["ink_light"], r, 2 if sel else 1, border_radius=4)
+            em = pygame.Rect(r.x + 18, r.y + 24, 62, 62)
+            pygame.draw.rect(screen, (32, 36, 48), em, border_radius=4)
+            pygame.draw.rect(screen, ws.accent, em, 2, border_radius=4)
+            self._draw_text(screen, ws.short_tag, 32, ws.accent, em.center, "center", "brush", True)
+            self._draw_text(screen, ws.name, 26, C["ink_dark"], (r.x + 96, r.y + 12), "topleft", "brush", True)
+            self._draw_text(screen, f"特性 · {ws.trait_name}", 12, ws.accent, (r.x + 186, r.y + 20), "topleft", "ui", True)
+            for li, ln in enumerate(self._wrap_text(ws.trait_desc, 11, r.w - 116, "ui", 2)):
+                self._draw_text(screen, ln, 11, C["ink_mid"], (r.x + 96, r.y + 48 + li * 16), "topleft", "ui")
+            rng_v, spd_v, aeg_v = stats_map.get(ws.weapon_id, (0.7, 0.7, 0.7))
+            for k, (sn, sv) in enumerate((("射程", rng_v), ("攻速", spd_v), ("破罡", aeg_v))):
+                bx = r.x + 96 + k * 148
+                self._draw_text(screen, sn, 10, C["ink_mid"], (bx, r.y + 88), "topleft", "ui")
+                br = pygame.Rect(bx + 30, r.y + 92, 96, 7)
+                pygame.draw.rect(screen, (28, 32, 42), br, border_radius=3)
+                pygame.draw.rect(screen, ws.accent, (br.x, br.y, int(br.w * sv), br.h), border_radius=3)
+            if sel:
+                tag = pygame.Rect(r.right - 56, r.y + 12, 44, 20)
+                pygame.draw.rect(screen, ws.accent, tag, border_radius=3)
+                self._draw_text(screen, "已选", 11, (14, 16, 22), tag.center, "center", "ui", True)
+            wy += 126
+
+        jade_names = " · ".join(j.name for j in SOULJADE_CATALOG if j.jade_id in camp.owned_jades)
+        jline = f"已装备魂玉({len(camp.owned_jades)}/{len(SOULJADE_CATALOG)})：{jade_names or '暂无（破关后三选一获取）'}"
+        self._draw_text(screen, jline, 12, C["ochre_gold"], (52, 608), "topleft", "ui", True)
+
+        self._reg_btn(screen, pygame.Rect(52, 636, 196, 46), "← 返回选关 [ESC]", "open_showdown_hub", font_size=15)
+        self._reg_btn(
+            screen, pygame.Rect(WINDOW_WIDTH - 280, 636, 228, 46),
+            f"踏入第 {st.stage_index} 关 [Enter]", "launch_showdown_stage", {"stage_idx": s_idx},
+            primary=True, font_size=16,
+        )
 
     # ------------------------------------------------------------------
     # DUEL SETUP (dark obsidian glass over atmospheric key art)
@@ -851,9 +905,9 @@ class GameScreens:
             ("横刀（曲步）", "直刃中式唐刀，均衡流畅，蓝蓄释放带「曲步」滑步追身。"),
             ("长枪（哪吒闹海 / 横扫千军）", "超远窄弧压制，蓄 1.0 破罡突刺，蓄 2.0 大弧击飞。"),
             ("拳刃（闯步）", "蓄力或白刀期间按方向+空格触发「闯步」，滑步且保留蓄力层数！"),
-            ("宁红夜 · 昆仑诀 / 赤练无明", "F 拆火并压制敌方精力回复 1.8s；V 开启 8s 全伤+22%觉醒。"),
-            ("季沧海 · 燎原劲 / 迅烈如火", "F 炎爆拆火并灼烧 3s；V 移速+28%、回精+85%、高伤炎爆破罡。"),
-            ("顾清寒 · 冰心诀 / 冰寒飞影", "F 回复 90 HP+28 精并冰缓 2.5s；V 闪避耗精-35%、冰缓 3.5s。"),
+            ("宁红夜 · 昆仑诀 / 赤练无明", "F 挥赤紫掌波沉默 3.5s；V 阴神之眼锁链红线，未躲柱断线则引爆 1.8s 眩晕。"),
+            ("季沧海 · 燎原劲 / 迅烈如火", "F 发射巨焰火球轰击灼烧 4.5s；V 火神移速+32%、F CD 缩至 1.8s 连发。"),
+            ("顾清寒 · 冰心诀 / 冰寒飞影", "F 六棱玄冰护茧 1.2s 免伤回血净化；V 获 2 次飞影剑疾冲冻结敌方 1.4s。"),
             ("楼层渐进解锁与等级压制", "征神按关解锁楼层（未破关不可进高层）；落后 1-5 级软压制，>5 级硬锁需重刷升级。"),
             ("公平定理（200ms 延迟隔离）", "三神兵蓝霸体前摇均 ≤15 帧，AI 严守人类级反应延迟，拒绝读指令作弊。"),
         ]

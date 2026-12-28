@@ -420,6 +420,31 @@ def _snd_chuangbu(rng) -> np.ndarray:
     return _norm(_fade_edges(whoosh * 0.9 + snap), 0.78)
 
 
+def _snd_fireball_hit(rng) -> np.ndarray:
+    """Roaring fireball impact: deep sub boom + blazing crackle."""
+    t = _time(0.55)
+    boom = _sine(_sweep(130, 34, t, 0.45), t) * _exp_env(t, 0.22, 0.001) * 1.4
+    roar = _lowpass(_noise(len(t), rng), 1800) * _exp_env(t, 0.16, 0.002) * 0.9
+    crackle = _highpass(_noise(len(t), rng), 2800) * _exp_env(t, 0.08, 0.0005) * 0.45
+    return _norm(_fade_edges(boom + roar + crackle), 0.92)
+
+
+def _snd_ice_shatter(rng) -> np.ndarray:
+    """Crisp crystalline ice burst."""
+    t = _time(0.48)
+    crack = _highpass(_noise(len(t), rng), 3200) * _exp_env(t, 0.04, 0.0003) * 0.9
+    chime = _bell(t, 2480.0, ((1.0, 0.9, 0.24), (1.76, 0.6, 0.16), (3.1, 0.35, 0.10)))
+    return _norm(_fade_edges(crack + chime * 0.65), 0.85)
+
+
+def _snd_tether_lock(rng) -> np.ndarray:
+    """Eerie crimson serpent-eye lock drone."""
+    t = _time(0.65)
+    tone = (_sine(_sweep(220, 440, t, 0.6), t) + 0.4 * _sine(_sweep(330, 660, t, 0.6), t)) * _bell_env(t, 0.35, 0.65)
+    hiss = _bandpass(_noise(len(t), rng), 1400, 4200) * _bell_env(t, 0.3, 0.65) * 0.22
+    return _norm(_fade_edges(tone * 0.8 + hiss), 0.78)
+
+
 def _snd_ui_click(rng) -> np.ndarray:
     """Crisp woodblock click."""
     t = _time(0.12)
@@ -463,6 +488,9 @@ def _recipes() -> Dict[str, Tuple[Callable[[np.random.Generator], np.ndarray], f
         "aegis_broken": (_snd_aegis_broken, 1.0),
         "shrine_pickup": (_snd_shrine_pickup, 0.85),
         "chuangbu": (_snd_chuangbu, 0.82),
+        "fireball_hit": (_snd_fireball_hit, 0.92),
+        "ice_shatter": (_snd_ice_shatter, 0.85),
+        "tether_lock": (_snd_tether_lock, 0.78),
         "ui_click": (_snd_ui_click, 0.7),
     }
 
@@ -500,6 +528,12 @@ EVENT_TO_SOUND: Dict[EventType, str] = {
     EventType.AEGIS_BROKEN: "aegis_broken",
     EventType.SHRINE_PICKUP: "shrine_pickup",
     EventType.CHUANG_BU: "chuangbu",
+    EventType.HERO_TETHER_LOCK: "tether_lock",
+    EventType.HERO_TETHER_DETONATE: "aegis_broken",
+    EventType.HERO_TETHER_BREAK: "heal_interrupted",
+    EventType.FIREBALL_HIT: "fireball_hit",
+    EventType.ICE_SHATTER: "ice_shatter",
+    EventType.FROST_DASH: "dodge",
 }
 
 

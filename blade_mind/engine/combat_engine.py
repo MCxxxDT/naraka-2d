@@ -111,6 +111,7 @@ from blade_mind.core.types import (
     EventType,
     FighterState,
     MoveDir,
+    ProjectileSnapshot,
     RoundStats,
     SoulBloomSnapshot,
 )
@@ -119,6 +120,7 @@ from blade_mind.core.weapons import DEFAULT_WEAPON_ID, get_weapon_spec
 from blade_mind.core.world_map import (
     FLOOR_LAYOUTS,
     clamp_to_floor,
+    floor_los_blocked,
     get_floor_layout,
     is_in_bamboo,
     push_circle_out_of_rect,
@@ -165,6 +167,43 @@ class _BladeShrineState:
         )
 
 
+@dataclass
+class _ProjectileState:
+    proj_id: int
+    owner_id: int
+    kind: str
+    floor: int
+    x: float
+    y: float
+    vx: float
+    vy: float
+    radius: float
+    life_ticks: int
+    max_life: int
+    facing: float
+    damage: float
+    knockback_px: float
+    burn_ticks: int = 0
+    silence_ticks: int = 0
+    hit_done: bool = False
+
+    def snapshot(self) -> ProjectileSnapshot:
+        return ProjectileSnapshot(
+            proj_id=self.proj_id,
+            owner_id=self.owner_id,
+            kind=self.kind,
+            floor=self.floor,
+            x=self.x,
+            y=self.y,
+            vx=self.vx,
+            vy=self.vy,
+            radius=self.radius,
+            life_ticks=self.life_ticks,
+            max_life=self.max_life,
+            facing=self.facing,
+        )
+
+
 def _angle_diff(a: float, b: float) -> float:
     return (a - b + math.pi) % (2.0 * math.pi) - math.pi
 
@@ -204,6 +243,8 @@ class CombatEngine:
 
         self._blooms: List[_SoulBloomState] = []
         self._shrines: List[_BladeShrineState] = []
+        self._projectiles: List[_ProjectileState] = []
+        self._next_proj_id: int = 1
 
         self.tick: int = 0
         self.round_index: int = 1
@@ -317,6 +358,7 @@ class CombatEngine:
             hero_id=self._p2_hero_id, weapon_id=self._p2_weapon_id, base_dmg_mult=self._p2_dmg_mult,
         )
         self._init_blooms()
+        self._projectiles = []
         self.time_left_ticks = ROUND_TIME_LIMIT_TICKS
         self.hitstop_ticks = 0
         self.round_over = False
@@ -345,6 +387,7 @@ class CombatEngine:
             blooms=tuple(b.snapshot() for b in self._blooms),
             shrines=tuple(sh.snapshot() for sh in self._shrines),
             max_unlocked_floor=self._max_unlocked_floor,
+            projectiles=tuple(p.snapshot() for p in self._projectiles),
         )
 
     def _record_event(
@@ -538,6 +581,19 @@ class CombatEngine:
                 f.chill_ticks -= 1
             if f.silence_ticks > 0:
                 f.silence_ticks -= 1
+            if f.frozen_ticks > 0:
+                f.frozen_ticks -= 1
+            if f.tether_broken_ticks > 0:
+                f.tether_broken_ticks -= 1
+            if f.ice_block_ticks > 0:
+                f.ice_block_ticks -= 1
+                f.iframe_ticks = max(f.iframe_ticks, 2)
+                f.heal(1.65)
+                f.stamina = min(f.max_stamina, f.stamina + 0.55)
+                f.burn_ticks = 0
+                f.silence_ticks = 0
+                if f.ice_block_ticks == 0:
+                    self._shatter_ice_block(f, self.fighters[1 - i], events)
             if f.burn_ticks > 0:
                 f.burn_ticks -= 1
                 if f.burn_ticks % 30 == 0 and f.hp > 1.0 and f.state != FighterState.KO:
@@ -585,9 +641,11 @@ class CombatEngine:
         # 5. Resolve portals (multi-floor transitions), stealth bamboo & Soul Bloom pickups
         self._resolve_environment(events)
 
-        # 6. Resolve AoE skills (same floor only!)
+        # 6. Resolve AoE skills, projectiles & hero tethers (same floor only!)
         for i in (0, 1):
             self._resolve_aoe_skills(self.fighters[i], self.fighters[1 - i], events)
+        self._step_projectiles(events)
+        self._resolve_tethers(events)
 
         # 7. Resolve melee combat (same floor only!)
         self._resolve_melee_combat(events)
@@ -880,7 +938,15 @@ class CombatEngine:
 
     def _enter_break_f(self, f: Fighter) -> None:
         hs = get_hero_spec(f.hero_id)
-        f.break_cd = hs.f_cooldown_ticks
+        if f.hero_id == "gu_qinghan" and f.awakened_ticks > 0 and f.ice_dash_charges > 0:
+            # 顾清寒「飞影剑」2-charge rapid frost-blade blink dash during awakening!
+            f.ice_dash_charges -= 1
+            f.break_cd = 18
+        elif f.hero_id == "ji_canghai" and f.awakened_ticks > 0:
+            # 季沧海「迅烈如火」slashed fireball cooldown!
+            f.break_cd = 108
+        else:
+            f.break_cd = hs.f_cooldown_ticks
         f.hitstun_ticks = 0
         f.heal_ticks = 0
         f.state = FighterState.BREAK_F
@@ -902,6 +968,11 @@ class CombatEngine:
         f.hitstun_ticks = 0
         f.heal_ticks = 0
         f.awakened_ticks = hs.v_duration_ticks + (240 if f.has_jade("fentian") else 0)
+        if f.hero_id == "gu_qinghan":
+            f.ice_dash_charges = 2
+            f.break_cd = 12
+        elif f.hero_id == "ji_canghai":
+            f.break_cd = 0
         f.state = FighterState.ULTIMATE_V
         f.state_tick = 0
         f.state_duration = ULT_STARTUP_TICKS + ULT_ACTIVE_TICKS + ULT_RECOVERY_TICKS
@@ -985,6 +1056,20 @@ class CombatEngine:
         st = f.state
         if st == FighterState.KO:
             return
+        if f.frozen_ticks > 0:
+            # Frozen solid by 顾清寒「飞影剑」— completely locked in crystal ice!
+            f.vx = 0.0
+            f.vy = 0.0
+            return
+        if f.ice_block_ticks > 0:
+            # 顾清寒「冰心诀」ice cocoon: shatter early after 0.33s on Dodge / LMB / F!
+            if f.ice_block_ticks <= 52 and cmd.combat in (CombatAction.DODGE, CombatAction.WHITE_ATTACK, CombatAction.BREAK_F):
+                self._shatter_ice_block(f, opp, events)
+                f.ice_block_ticks = 0
+            else:
+                f.vx = 0.0
+                f.vy = 0.0
+                return
 
         if st == FighterState.DISARMED:
             f.state_tick += 1
@@ -1262,6 +1347,10 @@ class CombatEngine:
     ) -> None:
         st = f.state
         if st in (FighterState.KO, FighterState.HITSTUN, FighterState.DISARMED, FighterState.AEGIS_BROKEN):
+            return
+        if f.frozen_ticks > 0 or f.ice_block_ticks > 0:
+            f.vx = 0.0
+            f.vy = 0.0
             return
 
         if st in (FighterState.IDLE, FighterState.MOVE):
@@ -1615,6 +1704,160 @@ class CombatEngine:
                     )
 
     # ------------------------------------------------------------------
+    # Authentic Naraka Hero Projectiles, Ice Cocoon & Tether Resolution
+    # ------------------------------------------------------------------
+    def _spawn_projectile(
+        self,
+        owner: Fighter,
+        kind: str,
+        speed: float,
+        radius: float,
+        life_ticks: int,
+        damage: float,
+        knockback_px: float,
+        burn_ticks: int = 0,
+        silence_ticks: int = 0,
+    ) -> None:
+        ux, uy = math.cos(owner.facing), math.sin(owner.facing)
+        self._projectiles.append(
+            _ProjectileState(
+                proj_id=self._next_proj_id,
+                owner_id=owner.fighter_id,
+                kind=kind,
+                floor=owner.floor,
+                x=owner.x + ux * 26.0,
+                y=owner.y + uy * 26.0,
+                vx=ux * speed,
+                vy=uy * speed,
+                radius=radius,
+                life_ticks=life_ticks,
+                max_life=life_ticks,
+                facing=owner.facing,
+                damage=damage,
+                knockback_px=knockback_px,
+                burn_ticks=burn_ticks,
+                silence_ticks=silence_ticks,
+            )
+        )
+        self._next_proj_id += 1
+
+    def _step_projectiles(self, events: List[CombatEvent]) -> None:
+        alive: List[_ProjectileState] = []
+        for p in self._projectiles:
+            p.life_ticks -= 1
+            if p.life_ticks <= 0 or p.hit_done:
+                continue
+            prev_x, prev_y = p.x, p.y
+            p.x += p.vx * DT
+            p.y += p.vy * DT
+
+            # Stop on pillars / walls / floor edge
+            layout = get_floor_layout(p.floor)
+            blocked = False
+            for px, py, pr in layout.pillars:
+                if segment_circle_intersects(prev_x, prev_y, p.x, p.y, px, py, pr + p.radius * 0.5):
+                    blocked = True
+                    break
+            if not blocked:
+                for w in layout.walls:
+                    if segment_intersects_rect(prev_x, prev_y, p.x, p.y, w, pad=p.radius * 0.3):
+                        blocked = True
+                        break
+            if not blocked:
+                cx, cy = clamp_to_floor(p.x, p.y, p.radius * 0.3, p.floor)
+                if math.hypot(cx - p.x, cy - p.y) > 4.0:
+                    blocked = True
+            if blocked:
+                if p.kind == "fireball":
+                    self._record_event(events, EventType.FIREBALL_HIT, p.owner_id, target_id=-1, x=p.x, y=p.y, detail="wall")
+                continue
+
+            owner = self.fighters[p.owner_id]
+            opp = self.fighters[1 - p.owner_id]
+            if (
+                opp.floor == p.floor
+                and opp.state != FighterState.KO
+                and opp.iframe_ticks <= 0
+                and segment_circle_intersects(prev_x, prev_y, p.x, p.y, opp.x, opp.y, FIGHTER_RADIUS + p.radius)
+            ):
+                dealt = opp.apply_damage(p.damage * owner.dmg_mult)
+                owner.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
+                opp.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
+                opp.blue_armor = False
+                if p.burn_ticks > 0:
+                    opp.burn_ticks = max(opp.burn_ticks, p.burn_ticks)
+                if p.silence_ticks > 0:
+                    opp.silence_ticks = max(opp.silence_ticks, p.silence_ticks)
+                if opp.max_aegis > 0 and opp.aegis > 0:
+                    opp.aegis = max(0.0, opp.aegis - (62.0 if p.kind == "fireball" else 42.0))
+                    if opp.aegis <= 0.0:
+                        self._enter_aegis_broken(opp, owner, events)
+                if opp.state not in (FighterState.EXECUTION, FighterState.ULTIMATE_V, FighterState.AEGIS_BROKEN):
+                    self._enter_hitstun(opp, 28, events)
+                self._apply_knockback(opp, p.x - p.vx * DT, p.y - p.vy * DT, p.knockback_px)
+                self._resolve_collisions()
+                self.hitstop_ticks = max(self.hitstop_ticks, 5)
+                ev_type = EventType.FIREBALL_HIT if p.kind == "fireball" else EventType.BREAK_F_TRIGGER
+                self._record_event(
+                    events, ev_type, p.owner_id, target_id=opp.fighter_id, value=dealt, x=opp.x, y=opp.y,
+                    detail=f"{owner.hero_id}:{p.kind}",
+                )
+                continue
+            alive.append(p)
+        self._projectiles = alive
+
+    def _shatter_ice_block(self, f: Fighter, opp: Fighter, events: List[CombatEvent]) -> None:
+        hs = get_hero_spec(f.hero_id)
+        rad = 158.0
+        if f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= rad and opp.state != FighterState.KO and opp.iframe_ticks <= 0:
+            dealt = opp.apply_damage(hs.f_damage * f.dmg_mult)
+            opp.chill_ticks = max(opp.chill_ticks, hs.f_chill_ticks)
+            f.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
+            self._apply_knockback(opp, f.x, f.y, 130.0)
+            self._resolve_collisions()
+            self._record_event(events, EventType.ICE_SHATTER, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=f.x, y=f.y, detail="shatter")
+        else:
+            self._record_event(events, EventType.ICE_SHATTER, f.fighter_id, target_id=-1, x=f.x, y=f.y, detail="shatter")
+
+    def _resolve_tethers(self, events: List[CombatEvent]) -> None:
+        """宁红夜「赤练无明」Yin-Yang Serpent Eye tether: break behind pillar/wall OR detonate stun!"""
+        for i in (0, 1):
+            f = self.fighters[i]
+            if f.tether_ticks <= 0:
+                continue
+            opp = self.fighters[1 - i]
+            if f.state == FighterState.KO or opp.state == FighterState.KO or f.floor != opp.floor:
+                f.tether_ticks = 0
+                f.tether_broken_ticks = 22
+                self._record_event(events, EventType.HERO_TETHER_BREAK, f.fighter_id, target_id=opp.fighter_id, x=opp.x, y=opp.y)
+                continue
+            dist = math.hypot(opp.x - f.x, opp.y - f.y)
+            if dist > 560.0 or floor_los_blocked(f.x, f.y, opp.x, opp.y, f.floor):
+                f.tether_ticks = 0
+                f.tether_broken_ticks = 26
+                self._record_event(events, EventType.HERO_TETHER_BREAK, f.fighter_id, target_id=opp.fighter_id, x=opp.x, y=opp.y, detail="los_break")
+                continue
+            f.tether_ticks -= 1
+            if f.tether_ticks <= 0:
+                # DETONATE Yin-Yang Eye: heavy stun + 4s silence + Aegis shatter!
+                dealt = opp.apply_damage(95.0 * f.dmg_mult)
+                opp.silence_ticks = max(opp.silence_ticks, 240)
+                opp.blue_armor = False
+                if opp.max_aegis > 0 and opp.aegis > 0:
+                    opp.aegis = max(0.0, opp.aegis - 140.0)
+                    if opp.aegis <= 0.0:
+                        self._enter_aegis_broken(opp, f, events)
+                if opp.state not in (FighterState.EXECUTION, FighterState.AEGIS_BROKEN):
+                    self._enter_hitstun(opp, 108, events)
+                self._apply_knockback(opp, f.x, f.y, 120.0)
+                self._resolve_collisions()
+                self.hitstop_ticks = max(self.hitstop_ticks, HEAVY_HITSTOP_TICKS)
+                self._record_event(
+                    events, EventType.HERO_TETHER_DETONATE, f.fighter_id, target_id=opp.fighter_id,
+                    value=dealt, x=opp.x, y=opp.y, detail="chilian_detonate",
+                )
+
+    # ------------------------------------------------------------------
     # AoE & Melee Combat Resolution
     # ------------------------------------------------------------------
     def _resolve_aoe_skills(self, f: Fighter, opp: Fighter, events: List[CombatEvent]) -> None:
@@ -1622,25 +1865,83 @@ class CombatEngine:
         if f.state == FighterState.BREAK_F and not f.aoe_triggered:
             if f.state_tick >= BREAK_STARTUP_TICKS:
                 f.aoe_triggered = True
-                if hs.f_heal_hp > 0.0:
-                    f.heal(hs.f_heal_hp)
-                if hs.f_restore_stamina > 0.0:
-                    f.stamina = min(f.max_stamina, f.stamina + hs.f_restore_stamina)
-                if f.hero_id == "gu_qinghan":
-                    f.iframe_ticks = max(f.iframe_ticks, 18)
-                rad = BREAK_RADIUS * hs.f_radius_mult
                 ev_detail = f"{f.hero_id}:{hs.f_name}"
+
+                # 1. 宁红夜「昆仑诀」: close seal wave + forward crimson-violet palm projectile!
+                if f.hero_id == "ning_hongye":
+                    self._spawn_projectile(
+                        f, "kunlun_wave", speed=660.0, radius=24.0, life_ticks=26,
+                        damage=hs.f_damage, knockback_px=155.0, silence_ticks=hs.f_silence_ticks,
+                    )
+                    if f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= 92.0 and opp.state != FighterState.KO and opp.iframe_ticks <= 0:
+                        dealt = opp.apply_damage(26.0 * f.dmg_mult)
+                        opp.silence_ticks = max(opp.silence_ticks, hs.f_silence_ticks)
+                        opp.blue_armor = False
+                        if opp.state not in (FighterState.EXECUTION, FighterState.ULTIMATE_V, FighterState.AEGIS_BROKEN):
+                            self._enter_hitstun(opp, BREAK_HITSTUN_TICKS, events)
+                        self._apply_knockback(opp, f.x, f.y, 145.0)
+                        self._resolve_collisions()
+                        self._record_event(events, EventType.BREAK_F_TRIGGER, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=f.x, y=f.y, detail=ev_detail)
+                    else:
+                        self._record_event(events, EventType.BREAK_F_TRIGGER, f.fighter_id, target_id=-1, x=f.x, y=f.y, detail=ev_detail)
+                    return
+
+                # 2. 季沧海「燎原劲」: roaring forward fireball + close defensive knockback pulse!
+                if f.hero_id == "ji_canghai":
+                    self._spawn_projectile(
+                        f, "fireball", speed=600.0, radius=22.0, life_ticks=48,
+                        damage=hs.f_damage, knockback_px=210.0, burn_ticks=hs.f_burn_ticks,
+                    )
+                    if f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= 84.0 and opp.state != FighterState.KO and opp.iframe_ticks <= 0:
+                        opp.blue_armor = False
+                        opp.burn_ticks = max(opp.burn_ticks, hs.f_burn_ticks)
+                        self._apply_knockback(opp, f.x, f.y, 130.0)
+                        self._resolve_collisions()
+                    self._record_event(events, EventType.BREAK_F_TRIGGER, f.fighter_id, target_id=-1, x=f.x, y=f.y, detail=ev_detail)
+                    return
+
+                # 3. 顾清寒「飞影剑」(while awakened with charges) OR「冰心诀」(hexagonal ice cocoon)!
+                if f.hero_id == "gu_qinghan":
+                    if f.awakened_ticks > 0 and f.state_duration <= BREAK_STARTUP_TICKS + BREAK_ACTIVE_TICKS + BREAK_RECOVERY_TICKS and f.break_cd <= 24:
+                        # High-speed piercing frost-blade dash freezing enemy solid!
+                        ox, oy = f.x, f.y
+                        dash_dist = 225.0
+                        f.x += math.cos(f.facing) * dash_dist
+                        f.y += math.sin(f.facing) * dash_dist
+                        self._resolve_collisions()
+                        f.iframe_ticks = max(f.iframe_ticks, 16)
+                        if (
+                            f.floor == opp.floor
+                            and opp.state != FighterState.KO
+                            and segment_circle_intersects(ox, oy, f.x, f.y, opp.x, opp.y, FIGHTER_RADIUS + 26.0)
+                        ):
+                            dealt = opp.apply_damage(68.0 * f.dmg_mult)
+                            opp.frozen_ticks = max(opp.frozen_ticks, 84)  # Solid 1.4s crystal freeze!
+                            opp.chill_ticks = max(opp.chill_ticks, 240)
+                            opp.blue_armor = False
+                            if opp.max_aegis > 0 and opp.aegis > 0:
+                                opp.aegis = max(0.0, opp.aegis - 80.0)
+                                if opp.aegis <= 0.0:
+                                    self._enter_aegis_broken(opp, f, events)
+                            self.hitstop_ticks = max(self.hitstop_ticks, 6)
+                            self._record_event(events, EventType.FROST_DASH, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=ox, y=oy, detail=f"{f.x:.1f},{f.y:.1f}")
+                        else:
+                            self._record_event(events, EventType.FROST_DASH, f.fighter_id, target_id=-1, x=ox, y=oy, detail=f"{f.x:.1f},{f.y:.1f}")
+                        return
+                    # Base F: encase self in literal hexagonal Ice Crystal Cocoon for 1.2s!
+                    f.ice_block_ticks = 72
+                    f.iframe_ticks = max(f.iframe_ticks, 72)
+                    f.burn_ticks = 0
+                    f.silence_ticks = 0
+                    self._record_event(events, EventType.BREAK_F_TRIGGER, f.fighter_id, target_id=-1, x=f.x, y=f.y, detail=ev_detail)
+                    return
+
+                rad = BREAK_RADIUS * hs.f_radius_mult
                 if f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= rad and opp.state != FighterState.KO and opp.iframe_ticks <= 0:
                     dealt = opp.apply_damage(hs.f_damage * f.dmg_mult)
                     f.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
                     opp.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
                     opp.blue_armor = False
-                    if hs.f_chill_ticks > 0:
-                        opp.chill_ticks = max(opp.chill_ticks, hs.f_chill_ticks)
-                    if hs.f_silence_ticks > 0:
-                        opp.silence_ticks = max(opp.silence_ticks, hs.f_silence_ticks)
-                    if hs.f_burn_ticks > 0:
-                        opp.burn_ticks = max(opp.burn_ticks, hs.f_burn_ticks)
                     if opp.state not in (FighterState.EXECUTION, FighterState.ULTIMATE_V, FighterState.AEGIS_BROKEN):
                         self._enter_hitstun(opp, BREAK_HITSTUN_TICKS, events)
                     self._apply_knockback(opp, f.x, f.y, BREAK_KNOCKBACK_PX * hs.f_knockback_mult)
@@ -1660,6 +1961,16 @@ class CombatEngine:
                     f.y += math.sin(f.facing) * hs.v_dash_px
                     self._resolve_collisions()
                 ev_detail = f"{f.hero_id}:{hs.v_name}"
+                # 宁红夜「赤练无明」: lock Serpent-Eye Tether onto visible enemy within 520px!
+                if (
+                    f.hero_id == "ning_hongye"
+                    and f.floor == opp.floor
+                    and opp.state != FighterState.KO
+                    and math.hypot(opp.x - f.x, opp.y - f.y) <= 520.0
+                    and not floor_los_blocked(f.x, f.y, opp.x, opp.y, f.floor)
+                ):
+                    f.tether_ticks = 168  # 2.8s lock-on before stun detonation!
+                    self._record_event(events, EventType.HERO_TETHER_LOCK, f.fighter_id, target_id=opp.fighter_id, x=f.x, y=f.y, detail=ev_detail)
                 if f.floor == opp.floor and math.hypot(opp.x - f.x, opp.y - f.y) <= ULT_RADIUS and opp.state != FighterState.KO:
                     dealt = opp.apply_damage(hs.v_damage * f.base_dmg_mult)
                     opp.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
@@ -1674,7 +1985,8 @@ class CombatEngine:
                             self._enter_aegis_broken(opp, f, events)
                     if opp.state not in (FighterState.EXECUTION, FighterState.AEGIS_BROKEN):
                         self._enter_hitstun(opp, ULT_HITSTUN_TICKS, events)
-                    self._apply_knockback(opp, f.x, f.y, ULT_KNOCKBACK_PX)
+                    kb_ult = 110.0 if f.hero_id == "gu_qinghan" else ULT_KNOCKBACK_PX
+                    self._apply_knockback(opp, f.x, f.y, kb_ult)
                     self._resolve_collisions()
                     self.hitstop_ticks = max(self.hitstop_ticks, HEAVY_HITSTOP_TICKS)
                     self._record_event(events, EventType.ULTIMATE_V_TRIGGER, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=f.x, y=f.y, detail=ev_detail)

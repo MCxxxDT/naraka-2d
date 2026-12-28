@@ -15,7 +15,7 @@ import random
 import re
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pygame
@@ -32,6 +32,7 @@ from blade_mind.core.config import (
     ARENA_HEIGHT,
     ARENA_RADIUS,
     ARENA_WIDTH,
+    BAMBOO_REVEAL_DIST,
     BLADE_SHRINE_RADIUS,
     BLUE_1,
     BLUE_2,
@@ -59,8 +60,8 @@ from blade_mind.core.config import (
     resolve_project_path,
 )
 from blade_mind.core.features import line_intersects_any_pillar
-from blade_mind.core.heroes import DEFAULT_HERO_ID, get_hero_spec
-from blade_mind.core.weapons import DEFAULT_WEAPON_ID, get_weapon_spec
+from blade_mind.core.heroes import DEFAULT_HERO_ID, HERO_CATALOG, get_hero_spec
+from blade_mind.core.weapons import DEFAULT_WEAPON_ID, WEAPON_CATALOG, get_weapon_spec
 from blade_mind.core.types import (
     AIMode,
     ArenaSnapshot,
@@ -1042,6 +1043,7 @@ class InkRenderer:
         self._cam_y: float = 0.0
         self._cam_floor: int = -1
         self._drawer_slide: float = 0.0  # 0=closed (full 1280), 1=open (320px drawer)
+        self.dojo_buttons: List[Tuple[pygame.Rect, str, Dict[str, Any]]] = []
         # Subtle screen-space dusk embers
         er = random.Random(99)
         self._dusk_embers = [
@@ -1244,12 +1246,19 @@ class InkRenderer:
 
         if floor_cv.bamboo_overlay is not None:
             self.world.blit(floor_cv.bamboo_overlay, (0, 0), src_rect)
+            # Subtle stealth proximity halo when player hides inside bamboo!
+            p0 = arena.fighters[0]
+            if p0.floor == cur_floor and p0.in_stealth:
+                psx, psy = int(p0.x - cx), int(p0.y - cy)
+                dashed_circle(self.over, (132, 232, 178, 130), (psx, psy), BAMBOO_REVEAL_DIST, 1, 28, self.frame * 0.025)
 
         self._draw_rings(cx, cy)
         self._draw_particles(cx, cy)
         if telemetry.debug_overlay and arena.fighters[0].floor == arena.fighters[1].floor:
             self._draw_debug_over(arena, view_fighters, telemetry, cx, cy, view_w)
         self._draw_slashes(cx, cy)
+        self._draw_projectiles(self.over, arena, cur_floor, cx, cy)
+        self._draw_tether_links(self.over, arena, cur_floor, cx, cy)
         if frozen and self.focus is not None:
             self._draw_focus_lines(arena, cx, cy)
         self.world.blit(self.over, (0, 0))
@@ -1271,6 +1280,9 @@ class InkRenderer:
             out.blit(self._flash_surf, (0, 0))
 
         self._draw_arena_hud(out, arena, telemetry, view_w)
+        self.dojo_buttons = []
+        if telemetry.game_mode == GameMode.DOJO_TUTORIAL and not arena.match_over:
+            self._draw_dojo_bar(out, telemetry, view_w)
         self._draw_minimap(out, arena, floor_layout, telemetry, cx, cy, view_w)
         if self._drawer_slide > 0.01:
             dx = int(WINDOW_WIDTH - DRAWER_W * self._drawer_slide)
@@ -1440,7 +1452,12 @@ class InkRenderer:
             self.text_outlined(surf, "凝血回春…", 13, C["heal_jade"], C["obsidian"], (f.x, f.y - 54), "center", "ui")
 
         if f.in_stealth and (idx == 0 or debug_overlay):
-            self.text_outlined(surf, "隐匿中", 12, (152, 226, 178), C["obsidian"], (f.x, f.y + 38), "center", "ui")
+            lbl = "隐匿 · 敌方丢失视野" if idx == 0 else "隐匿中"
+            self.text_outlined(surf, lbl, 12, (152, 238, 186), C["obsidian"], (f.x, f.y + 38), "center", "ui")
+        elif f.frozen_ticks > 0:
+            self.text_outlined(surf, f"冰封! {f.frozen_ticks / TICK_RATE:.1f}s", 13, (176, 246, 255), (10, 32, 54), (f.x, f.y - 72), "center", "brush")
+        elif f.ice_block_ticks > 0:
+            self.text_outlined(surf, "玄冰护茧 · 免伤回血", 12, (164, 242, 255), (10, 32, 54), (f.x, f.y - 58), "center", "ui")
         elif f.silence_ticks > 0:
             self.text_outlined(surf, f"封印 {f.silence_ticks // TICK_RATE + 1}s", 11, (248, 108, 132), C["obsidian"], (f.x, f.y + 38), "center", "ui")
         elif f.chill_ticks > 0:
@@ -1449,6 +1466,15 @@ class InkRenderer:
             self.text_outlined(surf, f"灼烧 {f.burn_ticks // TICK_RATE + 1}s", 11, (255, 168, 62), C["obsidian"], (f.x, f.y + 38), "center", "ui")
         elif f.shrine_ticks > 0:
             self.text_outlined(surf, f"剑意 {f.shrine_ticks // TICK_RATE + 1}s", 11, C["blue_tier2"], C["obsidian"], (f.x, f.y + 38), "center", "ui")
+        # 顾清寒「冰寒飞影」remaining frost-dash diamond pips
+        if f.awakened_ticks > 0 and f.hero_id == "gu_qinghan":
+            for k in range(2):
+                px = int(f.x - 10 + k * 20)
+                py = int(f.y + 40)
+                pts = [(px, py - 6), (px + 6, py), (px, py + 6), (px - 6, py)]
+                col = (148, 238, 255) if k < f.ice_dash_charges else (48, 62, 74)
+                pygame.draw.polygon(surf, col, pts)
+                pygame.draw.polygon(surf, (16, 28, 38), pts, 1)
 
     draw = render
 
@@ -1618,18 +1644,18 @@ class InkRenderer:
                 self._call("昆仑诀 · 封印!", x, y - 58, (248, 108, 132), 46, (38, 12, 24), 72)
                 self.shake = max(self.shake, 7.0)
             elif hero_id == "ji_canghai":
-                # 季沧海「燎原劲」: roaring vermilion-gold flame explosion!
-                self._ring(x, y, 14, BREAK_RADIUS * 1.28, 22, (255, 112, 32), 10, 58)
-                self._ring(x, y, 6, BREAK_RADIUS * 0.78, 16, (255, 218, 96), 5)
-                for _ in range(36):
+                # 季沧海「燎原劲」: tight palm flare + roaring ember burst (keeps fireball crisp!)
+                self._ring(x, y, 10, 74, 14, (255, 112, 32), 6, 26)
+                self._ring(x, y, 4, 48, 10, (255, 224, 108), 3)
+                for _ in range(26):
                     a = self._rng.uniform(0, TAU)
-                    v = self._rng.uniform(3.0, 10.5)
+                    v = self._rng.uniform(2.5, 9.0)
                     self.particles.append(Particle(x, y, math.cos(a) * v, math.sin(a) * v,
-                                                   self._rng.randint(20, 42), self._rng.uniform(3.5, 7.5),
+                                                   self._rng.randint(16, 34), self._rng.uniform(3.0, 6.2),
                                                    self._rng.choice(((255, 92, 24), (255, 178, 48), (255, 240, 168))),
                                                    "flame", 0.92))
-                self._call("燎原劲!", x, y - 58, (255, 168, 58), 52, (48, 14, 8), 70)
-                self.shake = max(self.shake, 8.2)
+                self._call("燎原劲!", x, y - 58, (255, 168, 58), 44, (48, 14, 8), 54)
+                self.shake = max(self.shake, 5.5)
             elif hero_id == "gu_qinghan":
                 # 顾清寒「冰心诀」: glacial lotus frost bloom + healing mist!
                 self._ring(x, y, 12, BREAK_RADIUS * 1.08, 22, (118, 224, 255), 8, 46)
@@ -1649,15 +1675,15 @@ class InkRenderer:
             x, y = self._fpos(arena, actor)
             hero_id = arena.fighters[actor].hero_id if actor in (0, 1) else ev.detail.split(":")[0]
             if hero_id == "ning_hongye":
-                # 宁红夜「赤练无明」: giant crimson serpent-eye array!
-                self._ring(x, y, 16, ULT_RADIUS * 1.15, 32, (228, 36, 56), 12, 60)
-                self._ring(x, y, 8, ULT_RADIUS * 0.68, 24, (132, 24, 98), 7)
+                # 宁红夜「赤练无明」: translucent crimson array (keeps Serpent Eye & tether crisp!)
+                self._ring(x, y, 16, ULT_RADIUS * 1.05, 24, (228, 36, 56), 8, 22)
+                self._ring(x, y, 8, ULT_RADIUS * 0.62, 18, (132, 24, 98), 5)
                 for k in range(8):
                     a = k * math.pi / 4.0
-                    self.slashes.append(Slash(pol(x, y, a, 24), pol(x, y, a, ULT_RADIUS), 24, (238, 48, 72), 7))
-                self._sparks(x, y, 48, [(248, 62, 86), (178, 44, 138), (255, 224, 228)], (4, 14))
-                self._call("赤练无明!", x, y - 72, (255, 92, 108), 64, (28, 8, 18), 92)
-                self.flash = ((218, 36, 62), 88.0)
+                    self.slashes.append(Slash(pol(x, y, a, 24), pol(x, y, a, ULT_RADIUS * 0.9), 20, (238, 48, 72), 6))
+                self._sparks(x, y, 36, [(248, 62, 86), (178, 44, 138), (255, 224, 228)], (4, 13))
+                self._call("赤练无明!", x, y - 96, (255, 92, 108), 54, (28, 8, 18), 76)
+                self.flash = ((218, 36, 62), 68.0)
             elif hero_id == "ji_canghai":
                 # 季沧海「迅烈如火」: towering blazing inferno eruption!
                 self._ring(x, y, 18, ULT_RADIUS * 1.18, 30, (255, 96, 24), 13, 66)
@@ -1732,6 +1758,62 @@ class InkRenderer:
             self._sparks(x, y, 16, [C["grapple_cyan"], (220, 255, 255)], (3.0, 9.5), (10, 20))
             self._call("闯步!", x, y - 54, C["grapple_cyan"], 34, C["obsidian"], 44)
             self.shake = max(self.shake, 2.2)
+        elif et == EventType.HERO_TETHER_LOCK:
+            x, y = self._evpos(ev, arena)
+            self._ring(x, y, 18, 140, 24, (226, 36, 58), 5, 32)
+            self._call("阴神锁定!", x, y - 78, (255, 92, 114), 38, (28, 6, 16), 60)
+        elif et == EventType.HERO_TETHER_DETONATE:
+            x, y = self._evpos(ev, arena, True)
+            self._ring(x, y, 12, 182, 28, (238, 32, 56), 11, 74)
+            self._ring(x, y, 6, 112, 20, (255, 224, 226), 5)
+            for k in range(6):
+                a = k * math.pi / 3.0
+                self.slashes.append(Slash(pol(x, y, a, -92), pol(x, y, a, 92), 20, (242, 46, 72), 8))
+            self._sparks(x, y, 48, [(255, 62, 86), (178, 38, 122), (255, 232, 236)], (4, 14))
+            self._call("赤练引爆 · 眩晕!", x, y - 62, (255, 96, 118), 54, (32, 6, 16), 86)
+            self.flash = ((226, 36, 62), 96.0)
+            self.shake = max(self.shake, 11.5)
+        elif et == EventType.HERO_TETHER_BREAK:
+            x, y = self._evpos(ev, arena, True)
+            self._ring(x, y, 10, 62, 14, (224, 214, 198), 3)
+            self._call("遮挡挣脱!", x, y - 56, (232, 226, 214), 30, C["obsidian"], 48)
+        elif et == EventType.FIREBALL_HIT:
+            x, y = self._evpos(ev, arena, True)
+            self._ring(x, y, 10, 116, 20, (255, 118, 28), 9, 54)
+            self._ring(x, y, 4, 68, 14, (255, 232, 122), 4)
+            for _ in range(32):
+                a = self._rng.uniform(0, TAU)
+                v = self._rng.uniform(2.5, 10.5)
+                self.particles.append(Particle(x, y, math.cos(a) * v, math.sin(a) * v,
+                                               self._rng.randint(18, 40), self._rng.uniform(3.5, 7.8),
+                                               self._rng.choice(((255, 86, 22), (255, 178, 42), (255, 240, 164))),
+                                               "flame", 0.92))
+            self.decals.append(Particle(x, y, 0, 0, 190, self._rng.uniform(12, 20), (146, 52, 20), "blot"))
+            if ev.target_id in (0, 1):
+                self._call("巨焰轰击!", x, y - 56, (255, 178, 62), 44, (46, 12, 6), 62)
+                self.shake = max(self.shake, 8.8)
+        elif et == EventType.ICE_SHATTER:
+            x, y = self._evpos(ev, arena)
+            self._ring(x, y, 16, 158, 24, (132, 230, 255), 8, 44)
+            for k in range(8):
+                a = k * math.pi / 4.0
+                self.slashes.append(Slash(pol(x, y, a, 12), pol(x, y, a, 116), 16, (186, 246, 255), 6))
+            self._sparks(x, y, 36, [(128, 228, 255), (236, 252, 255), (72, 168, 226)], (4, 12))
+            self._call("碎冰寒爆!", x, y - 56, (176, 246, 255), 42, (12, 34, 54), 60)
+            self.shake = max(self.shake, 5.2)
+        elif et == EventType.FROST_DASH:
+            ox, oy = ev.x, ev.y
+            try:
+                tx, ty = map(float, ev.detail.split(","))
+            except ValueError:
+                tx, ty = self._fpos(arena, actor)
+            self.slashes.append(Slash((ox, oy), (tx, ty), 22, (148, 238, 255), 14))
+            self.slashes.append(Slash((ox, oy), (tx, ty), 18, (240, 254, 255), 6))
+            self._sparks((ox + tx) * 0.5, (oy + ty) * 0.5, 28, [(136, 232, 255), (238, 254, 255)], (3, 10))
+            if ev.target_id in (0, 1):
+                self._call("飞影冰封!", tx, ty - 60, (176, 248, 255), 48, (10, 30, 52), 72)
+                self.flash = ((124, 224, 255), 76.0)
+                self.shake = max(self.shake, 7.6)
 
     # ----------------------------------------------------------- ambient & FX
     def _ambient(self, arena: ArenaSnapshot) -> None:
@@ -1752,6 +1834,9 @@ class InkRenderer:
                     self.particles.append(Particle(x, y, math.cos(a) * 0.8 + r.uniform(-0.4, 0.4), math.sin(a) * 0.8 - 0.7,
                                                    r.randint(18, 34), r.uniform(2.5, 5.0),
                                                    r.choice((C["awaken_flame"], (255, 96, 48), C["blue_tier2"])), "flame", 0.96))
+                    # 季沧海「迅烈如火」blazing ember footprints while moving!
+                    if f.hero_id == "ji_canghai" and math.hypot(f.vx, f.vy) > 40.0 and self.frame % 4 == 0:
+                        self.decals.append(Particle(f.x, f.y + 12, 0, 0, 90, r.uniform(6, 11), r.choice(((238, 92, 24), (255, 168, 42))), "blot"))
             elif f.shrine_ticks > 0 and self.frame % 4 == 0:
                 a = r.uniform(0, TAU)
                 x, y = pol(f.x, f.y, a, r.uniform(12, 24))
@@ -2193,6 +2278,24 @@ class InkRenderer:
                 a = self.frame * 0.08 + k * math.pi
                 ix, iy = int(cx + math.cos(a) * 20), int(cy - 6 + math.sin(a) * 8)
                 pygame.draw.polygon(spr, (164, 240, 255), [(ix, iy - 6), (ix + 4, iy), (ix, iy + 6), (ix - 4, iy)])
+        # 顾清寒「冰心诀」translucent hexagonal crystal cocoon OR「飞影剑」solid frozen ice statue!
+        if f.ice_block_ticks > 0 or f.frozen_ticks > 0:
+            ice_r = 34 if f.ice_block_ticks > 0 else 28
+            hex_pts = [
+                (cx + math.cos(k * math.pi / 3.0 - math.pi / 2.0) * ice_r * 0.86,
+                 cy - 4 + math.sin(k * math.pi / 3.0 - math.pi / 2.0) * ice_r * 1.12)
+                for k in range(6)
+            ]
+            fill_col = (128, 224, 255, 128) if f.ice_block_ticks > 0 else (152, 236, 255, 162)
+            pygame.draw.polygon(spr, fill_col, hex_pts)
+            # Specular crystal facet ribs
+            top_c = (cx - 4, cy - 12)
+            for k in (0, 2, 4):
+                pygame.draw.line(spr, (236, 252, 255, 185), top_c, hex_pts[k], 2)
+            pygame.draw.polygon(spr, (224, 250, 255, 240), hex_pts, 3 if f.ice_block_ticks > 0 else 2)
+            if f.ice_block_ticks > 0:
+                p_ice = clamp(f.ice_block_ticks / 72.0)
+                pygame.draw.arc(spr, (255, 255, 255, 240), (cx - 40, cy - 44, 80, 80), -math.pi / 2, -math.pi / 2 + TAU * p_ice, 3)
         if ko:
             pygame.draw.line(spr, (236, 82, 72), (cx - 10, cy - 10), (cx + 10, cy + 10), 3)
             pygame.draw.line(spr, (236, 82, 72), (cx - 10, cy + 10), (cx + 10, cy - 10), 3)
@@ -2537,6 +2640,129 @@ class InkRenderer:
         self.text(surf, s, 12, C["ink_dark"], (rect.centerx + 2, rect.centery), "center", "ui", True)
 
     # ----------------------------------------------------------- Minimap
+    def _draw_projectiles(self, surf: pygame.Surface, arena: ArenaSnapshot, cur_floor: int, cx: float, cy: float) -> None:
+        """Render hero projectiles: 季沧海「燎原劲」fireballs & 宁红夜「昆仑诀」crimson seal waves."""
+        for p in arena.projectiles:
+            if p.floor != cur_floor:
+                continue
+            sx, sy = p.x - cx, p.y - cy
+            ang = p.facing
+            ux, uy = math.cos(ang), math.sin(ang)
+            nx, ny = -uy, ux
+            if p.kind == "fireball":
+                # Blazing comet fireball with fiery tail & bright core
+                tail_len = 56 + 10 * math.sin(self.frame * 0.6 + p.proj_id)
+                tail = (sx - ux * tail_len, sy - uy * tail_len)
+                pygame.draw.polygon(
+                    surf, (255, 86, 16, 185),
+                    [(sx + nx * 22, sy + ny * 22), (sx + ux * 20, sy + uy * 20), (sx - nx * 22, sy - ny * 22), tail],
+                )
+                pygame.draw.circle(surf, (255, 96, 20, 120), (int(sx), int(sy)), int(p.radius + 14))
+                pygame.draw.circle(surf, (255, 148, 32, 245), (int(sx), int(sy)), int(p.radius + 4))
+                pygame.draw.circle(surf, (255, 238, 138, 255), (int(sx + ux * 4), int(sy + uy * 4)), int(p.radius * 0.62))
+                pygame.draw.circle(surf, (255, 255, 248, 255), (int(sx + ux * 6), int(sy + uy * 6)), max(5, int(p.radius * 0.34)))
+            else:
+                # 宁红夜「昆仑诀」crimson-violet crescent palm seal wave
+                pts = arc_pts(sx - ux * 10, sy - uy * 10, p.radius + 12, ang - 1.15, ang + 1.15, 16)
+                pygame.draw.lines(surf, (198, 42, 108, 170), False, pts, 14)
+                pygame.draw.lines(surf, (242, 68, 92, 245), False, pts, 7)
+                pygame.draw.lines(surf, (255, 224, 236, 245), False, arc_pts(sx - ux * 10, sy - uy * 10, p.radius + 14, ang - 0.72, ang + 0.72, 12), 2)
+                pygame.draw.circle(surf, (172, 32, 92, 165), (int(sx), int(sy)), 10, 2)
+
+    def _draw_tether_links(self, surf: pygame.Surface, arena: ArenaSnapshot, cur_floor: int, cx: float, cy: float) -> None:
+        """Render 宁红夜「赤练无明」floating Serpent Eye + breakable crimson lock-on tether beam."""
+        for i in (0, 1):
+            f = arena.fighters[i]
+            if f.floor != cur_floor or f.tether_ticks <= 0:
+                continue
+            opp = arena.fighters[1 - i]
+            if opp.floor != cur_floor:
+                continue
+            fx, fy = f.x - cx, f.y - cy
+            ox, oy = opp.x - cx, opp.y - cy
+            frac = clamp(f.tether_ticks / 168.0)
+            urgent = frac < 0.32
+            beam_col = (255, 224, 152) if (urgent and (self.frame // 4) % 2 == 0) else (238, 42, 68)
+            # Jagged pulsing crimson lock-on tether
+            steps = 12
+            jpts = []
+            for s in range(steps + 1):
+                t = s / steps
+                bx = lerp(fx, ox, t)
+                by = lerp(fy - 10, oy - 10, t)
+                if 0 < s < steps:
+                    jit = math.sin(self.frame * 0.45 + s * 1.9) * (6.5 if urgent else 3.5)
+                    ang = math.atan2(oy - fy, ox - fx) + math.pi * 0.5
+                    bx += math.cos(ang) * jit
+                    by += math.sin(ang) * jit
+                jpts.append((bx, by))
+            pygame.draw.lines(surf, (*beam_col, 95), False, jpts, 9)
+            pygame.draw.lines(surf, (*beam_col, 240), False, jpts, 3)
+            # Target warning ring & countdown
+            pygame.draw.circle(surf, (*beam_col, 220), (int(ox), int(oy)), 36, 3)
+            pygame.draw.arc(surf, (255, 240, 224, 245), (int(ox - 42), int(oy - 42), 84, 84), -math.pi / 2, -math.pi / 2 + TAU * (1.0 - frac), 4)
+            # Floating Yin-Yang Serpent Eye (阴神之眼) above Ning Hongye!
+            ex, ey = int(fx), int(fy - 86)
+            eye_pts = [(ex - 30, ey), (ex, ey - 15), (ex + 30, ey), (ex, ey + 15)]
+            pygame.draw.polygon(surf, (46, 10, 22, 242), eye_pts)
+            pygame.draw.polygon(surf, (255, 86, 108, 255), eye_pts, 3)
+            pygame.draw.circle(surf, (242, 42, 68), (ex, ey), 9)
+            pupil_w = max(2, int(4 * frac + 1))
+            pygame.draw.ellipse(surf, (18, 6, 12), (ex - pupil_w, ey - 8, pupil_w * 2, 16))
+            pygame.draw.circle(surf, (255, 238, 232), (ex + 3, ey - 3), 2)
+            self.text_outlined(surf, f"躲柱断线! {f.tether_ticks / TICK_RATE:.1f}s", 13, (255, 224, 212), (38, 6, 14), ((fx + ox) * 0.5, (fy + oy) * 0.5 - 26), "center", "ui", True)
+
+    def _draw_dojo_bar(self, out: pygame.Surface, tel: TelemetrySnapshot, view_w: int) -> None:
+        """Compact interactive training room strip (AI toggle + Hero/Weapon swap + Instant Refill)."""
+        self.dojo_buttons = []
+        bar_w = min(view_w - 220, 796)
+        bx0 = max(14, (view_w - bar_w) // 2 - 60)
+        if view_w < 1100:
+            bx0 = 14
+        bar = pygame.Rect(bx0, WINDOW_HEIGHT - 46, bar_w, 36)
+        pygame.draw.rect(out, (14, 17, 24, 224), bar, border_radius=4)
+        pygame.draw.rect(out, (92, 98, 114), bar, 1, border_radius=4)
+
+        x = bar.x + 8
+        # 1. AI Mode Toggle pill [G]
+        ai_on = tel.dojo_ai_mode_idx != 0
+        ai_r = pygame.Rect(x, bar.y + 5, 142, 26)
+        pygame.draw.rect(out, C["vermilion"] if ai_on else (36, 78, 64), ai_r, border_radius=3)
+        pygame.draw.rect(out, (248, 212, 176) if ai_on else (132, 224, 186), ai_r, 1, border_radius=3)
+        self.text(out, f"[G] {tel.dojo_ai_mode_label or '木桩(关AI)'}", 11, (252, 248, 242), ai_r.center, "center", "ui", True)
+        self.dojo_buttons.append((ai_r, "dojo_cycle_ai", {}))
+        x += 150
+
+        # 2. Hero quick buttons
+        for hs in HERO_CATALOG:
+            hr = pygame.Rect(x, bar.y + 5, 58, 26)
+            sel = hs.hero_id == tel.dojo_hero_id
+            pygame.draw.rect(out, hs.accent_color if sel else (28, 32, 42), hr, border_radius=3)
+            pygame.draw.rect(out, hs.accent_color if sel else (68, 72, 86), hr, 1, border_radius=3)
+            self.text(out, hs.name, 11, (14, 16, 22) if sel else C["ink_mid"], hr.center, "center", "ui", sel)
+            self.dojo_buttons.append((hr, "dojo_hero", {"hero_id": hs.hero_id}))
+            x += 62
+        x += 8
+
+        # 3. Weapon quick buttons
+        for ws in WEAPON_CATALOG:
+            wr = pygame.Rect(x, bar.y + 5, 48, 26)
+            sel = ws.weapon_id == tel.dojo_weapon_id
+            pygame.draw.rect(out, ws.accent if sel else (28, 32, 42), wr, border_radius=3)
+            pygame.draw.rect(out, ws.accent if sel else (68, 72, 86), wr, 1, border_radius=3)
+            self.text(out, ws.name, 11, (14, 16, 22) if sel else C["ink_mid"], wr.center, "center", "ui", sel)
+            self.dojo_buttons.append((wr, "dojo_weapon", {"weapon_id": ws.weapon_id}))
+            x += 52
+        x += 8
+
+        # 4. Instant refill HP / Stamina / Rage=100 / F CD [T]
+        rr = pygame.Rect(x, bar.y + 5, max(92, bar.right - x - 8), 26)
+        if rr.w >= 72:
+            pygame.draw.rect(out, (58, 42, 20), rr, border_radius=3)
+            pygame.draw.rect(out, C["ochre_gold"], rr, 1, border_radius=3)
+            self.text(out, "[T] 满怒满血", 11, C["blue_tier2"], rr.center, "center", "ui", True)
+            self.dojo_buttons.append((rr, "dojo_refill", {}))
+
     def _draw_minimap(
         self, out: pygame.Surface, arena: ArenaSnapshot, layout: FloorLayout,
         telemetry: TelemetrySnapshot, cx: float, cy: float, view_w: int,
@@ -2726,7 +2952,12 @@ class InkRenderer:
                 self.text(out, albl, 11, C["aegis_silver"], (x0 + w // 2, 139), "center", "ui", True)
 
             max_g = 4 if "pojun" in f.souljades else GRAPPLE_MAX_CHARGES
-            f_label = f"F {hs.f_name[:2]}"
+            if f.hero_id == "gu_qinghan" and f.ice_block_ticks > 0:
+                f_label = "冰茧免伤"
+            elif f.hero_id == "gu_qinghan" and f.awakened_ticks > 0 and f.ice_dash_charges > 0:
+                f_label = f"F 飞影x{f.ice_dash_charges}"
+            else:
+                f_label = f"F {hs.f_name[:2]}"
             v_label = f"V {hs.v_name[:2]}"
             badges = (
                 (f"Q索{f.grapple_charges}", f.grapple_charges <= 0 or f.grapple_cd > 0, f.grapple_cd, GRAPPLE_COOLDOWN_TICKS, C["grapple_cyan"],
@@ -2789,15 +3020,27 @@ class InkRenderer:
                 self.text(out, FLOOR_LAYOUTS[fid].short_tag, 11, (252, 246, 236) if is_p1 else C["ink_mid"], fr.center, "center", "ui", is_p1)
                 if fid == p2_fl:
                     pygame.draw.circle(out, C["blue_tier2"] if is_p1 else C["red_parry"], (fr.right - 5, fr.y + 5), 3)
+        if p1_fl != p2_fl:
+            foe_fl_name = FLOOR_LAYOUTS[p2_fl].short_tag
+            f_tip = f"首领在【{foe_fl_name}】层"
+            fw_tip = get_font(11, "ui", True).size(f_tip)[0] + 20
+            fp = pygame.Rect(cx - fw_tip // 2, 100, fw_tip, 20)
+            pygame.draw.rect(out, (68, 22, 24, 228), fp, border_radius=3)
+            pygame.draw.rect(out, C["red_parry"], fp, 1, border_radius=3)
+            self.text(out, f_tip, 11, (255, 212, 198), fp.center, "center", "ui", True)
 
         if not (arena.round_over or arena.match_over):
             if tel.game_mode == GameMode.DOJO_TUTORIAL and tel.dojo_step_title:
-                ban = pygame.Rect(cx - 270, 108, 540, 62)
+                ban = pygame.Rect(cx - 285, 108, 570, 54)
                 pygame.draw.rect(out, (16, 18, 26), ban, border_radius=4)
                 pygame.draw.rect(out, C["ink_light"], ban, 1, border_radius=4)
                 pygame.draw.line(out, C["vermilion"], (ban.x + 18, ban.y + 4), (ban.right - 18, ban.y + 4), 2)
-                self.text(out, f"{tel.dojo_step_title}   |   {tel.dojo_progress}", 14, C["ink_dark"], (ban.centerx, ban.y + 22), "center", "ui", True)
-                self.text(out, tel.dojo_step_hint, 13, C["ink_mid"], (ban.centerx, ban.y + 44), "center", "ui")
+                if tel.dojo_ai_mode_idx == 0:
+                    self.text(out, "自由试招 · 木桩模式（AI 已关闭）", 14, C["heal_jade"], (ban.centerx, ban.y + 19), "center", "ui", True)
+                    self.text(out, "下方栏可切换英雄/神兵/陪练 · 按 [G] 开关 AI · [T] 满怒满血测试 V 大招", 12, C["ink_mid"], (ban.centerx, ban.y + 39), "center", "ui")
+                else:
+                    self.text(out, f"{tel.dojo_step_title}   |   {tel.dojo_progress}", 14, C["ink_dark"], (ban.centerx, ban.y + 19), "center", "ui", True)
+                    self.text(out, tel.dojo_step_hint, 12, C["ink_mid"], (ban.centerx, ban.y + 39), "center", "ui")
             elif tel.ready_ticks > 0:
                 ban = pygame.Rect(cx - 142, 118, 284, 44)
                 pygame.draw.rect(out, (16, 18, 26), ban, border_radius=4)
@@ -2814,8 +3057,8 @@ class InkRenderer:
             pygame.draw.rect(out, C["vermilion"], srect, 1, border_radius=3)
             self.text(out, "观战模式 AI vs AI", 13, (252, 194, 178), (cx, sy), "center", "ui", True)
 
-        # Discreet bottom-left live input pill
-        if not tel.spectator_mode and not arena.match_over:
+        # Discreet bottom-left live input pill (hidden inside Dojo so the training bar owns bottom!)
+        if not tel.spectator_mode and not arena.match_over and tel.game_mode != GameMode.DOJO_TUTORIAL:
             if tel.active_keys:
                 act_txt = " ".join(tel.active_keys)
                 tw = get_font(12, "ui", True).size(act_txt)[0]
