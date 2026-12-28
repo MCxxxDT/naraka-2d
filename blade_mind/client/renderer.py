@@ -2782,21 +2782,23 @@ class InkRenderer:
         pygame.draw.circle(spr, (214, 174, 82), (int(p0[0]), int(p0[1])), 4, 2)
         # Wrapped grip
         pygame.draw.line(spr, (28, 24, 22), p0, hilt, 5)
-        # Small round bronze disk guard (圆盘镡)
+        # Straight single-edge Tang blade (直脊单刃 + 切刃斜切尖: NO center ridge, NO sword tip!)
         gx, gy = hilt
+        s_sign = -1.0 if (ux >= 0) else 1.0  # Keep flat dull spine visually on top side!
+        snx, sny = nx * s_sign, ny * s_sign
+        spine_base = (gx + snx * 2.8, gy + sny * 2.8)
+        spine_clip = (p1[0] - ux * 10.0 + snx * 2.8, p1[1] - uy * 10.0 + sny * 2.8)
+        edge_tip = (p1[0] - snx * 2.4, p1[1] - sny * 2.4)
+        edge_base = (gx - snx * 2.4, gy - sny * 2.4)
+        blade_poly = [spine_base, spine_clip, edge_tip, edge_base]
+        pygame.draw.polygon(spr, (206, 214, 226), blade_poly)
+        # Thick dull iron spine along back + diagonal clipped chisel bevel + single razor edge!
+        pygame.draw.line(spr, (42, 46, 54), spine_base, spine_clip, 2)
+        pygame.draw.line(spr, (255, 255, 255), edge_base, edge_tip, 2)
+        pygame.draw.line(spr, (242, 246, 252), spine_clip, edge_tip, 2)
+        # Small round bronze disk guard (圆盘镡) seated cleanly at blade root
         pygame.draw.ellipse(spr, (214, 172, 78), (gx - 5, gy - 5, 10, 10))
         pygame.draw.ellipse(spr, (54, 38, 20), (gx - 5, gy - 5, 10, 10), 1)
-        # Straight single-edge Tang blade with flat spine + clipped kissaki tip (切刃)!
-        spine_end = (p1[0] - ux * 7 + nx * 2.5, p1[1] - uy * 7 + ny * 2.5)
-        blade_poly = [
-            (gx + nx * 2.6, gy + ny * 2.6),
-            spine_end,
-            (p1[0] - ny * 1.8, p1[1] + nx * 1.8),
-            (gx - nx * 2.6, gy - ny * 2.6),
-        ]
-        pygame.draw.polygon(spr, (226, 234, 244), blade_poly)
-        pygame.draw.line(spr, (255, 255, 255), (gx - nx * 2.2, gy - ny * 2.2), (p1[0] - ny * 1.8, p1[1] + nx * 1.8), 1)
-        pygame.draw.line(spr, (54, 62, 74), (gx + nx * 2.6, gy + ny * 2.6), spine_end, 1)
 
     def _blade(self, spr: pygame.Surface, p0: Point, p1: Point, aura: Optional[Color], glow_w: int) -> None:
         self._draw_chinese_weapon(spr, "hengdao", p0, p1, aura, glow_w, 0.0)
