@@ -41,6 +41,7 @@ from blade_mind.core.types import (
     ScreenState,
     TelemetrySnapshot,
 )
+from blade_mind.core.tower_maps import TowerMapShuffleBag, TowerMapVariant
 from blade_mind.core.weapons import DEFAULT_WEAPON_ID, get_weapon_display_name, get_weapon_spec
 from blade_mind.core.world_map import NUM_FLOORS, get_floor_layout
 from blade_mind.engine import (
@@ -97,7 +98,7 @@ class GameApp:
         pygame.init()
         self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
         if not headless:
-            pygame.display.set_caption("永劫无间2D · BLADE-MIND v3.2  (200ms 公平武侠博弈 AI)")
+            pygame.display.set_caption("永劫无间2D · BLADE-MIND v5.0  (200ms 公平武侠博弈 AI)")
             try:
                 pygame.key.stop_text_input()
             except pygame.error:
@@ -164,6 +165,8 @@ class GameApp:
         self._tower_loot_drop_id: int = -1
         self._return_to_loot_box: bool = False
         self._current_tower_boss: Optional[TowerBossSpec] = None
+        self.map_bag: TowerMapShuffleBag = TowerMapShuffleBag(seed=seed or 2026)
+        self._current_map_variant: Optional[TowerMapVariant] = None
         self.engine.on_pickup_weapon = self._handle_weapon_pickup
         self.engine.on_drop_weapon = self._handle_weapon_drop
         self.screens.setup_hero_id = self.player_hero_id
@@ -230,6 +233,8 @@ class GameApp:
         self._tower_loot_data = None
         self._tower_loot_drop_id = -1
         self._return_to_loot_box = False
+        self._current_map_variant = None
+        self.engine.clear_tower_terrain()
         self._custom_opponent = None
         if hero_id is not None:
             self.player_hero_id = hero_id
@@ -473,7 +478,10 @@ class GameApp:
         plan = self.boss_trainer.latest_plan
         spec = build_tower_floor_boss(self.tower_floor, counter_plan=plan)
         self._current_tower_boss = spec
-        self._start_floor = spec.theme_floor_id
+        # Draw a non-repeating pure-2D map variant (decoupled from Boss & difficulty!)
+        mv = self.map_bag.draw()
+        self._current_map_variant = mv
+        self._start_floor = mv.theme_floor_id
         self._tower_cleared_awaiting_exit = False
         self._tower_loot_data = None
         self._tower_loot_drop_id = -1
@@ -500,12 +508,12 @@ class GameApp:
         p1_r = active.rarity if active is not None else "white"
         self._arena = self.engine.reset(
             single_round=True,
-            start_floor=spec.theme_floor_id,
+            start_floor=mv.theme_floor_id,
             multi_floor=True,
             p1_souljades=self.inventory.equipped_jades[:MAX_EQUIPPED_SOULJADES],
             boss_aegis=spec.boss_aegis,
             boss_hp=spec.boss_hp,
-            max_unlocked_floor=spec.theme_floor_id,  # Portal opens after Boss defeated!
+            max_unlocked_floor=mv.theme_floor_id,  # Portal opens after Boss defeated!
             p1_hero=self.player_hero_id,
             p1_weapon=p1_w,
             p1_weapon_rarity=p1_r,
@@ -521,6 +529,7 @@ class GameApp:
             p2_name=spec.boss_name,
             require_interact_for_portal=True,
         )
+        self.engine.set_tower_terrain(mv.waters, mv.hazards)
         self._round_pause_ticks = 0
         self._stage_clear_delay = 0
         self._defeat_xp_awarded = False
@@ -616,6 +625,8 @@ class GameApp:
         self._return_to_loot_box = False
         self._current_tower_boss = None
         self.dojo_ai_mode_idx = 0  # ALWAYS start Dojo with stationary dummy (AI OFF)!
+        self._current_map_variant = None
+        self.engine.clear_tower_terrain()
         self.spectator_mode = False
         self.slow_motion = False
         self.dojo.reset()
@@ -1071,7 +1082,8 @@ class GameApp:
         if self.screen_state != ScreenState.IN_GAME:
             if self.screen_state in (ScreenState.PAUSE, ScreenState.BACKPACK, ScreenState.LOOT_BOX, ScreenState.PORTAL_CONFIRM):
                 # Render paused arena underneath the translucent pause / backpack / loot overlay
-                self.renderer.render(self._arena, [], self._build_telemetry(), screen=self.screen)
+                waters, hazards = self.engine.get_active_terrain()
+                self.renderer.render(self._arena, [], self._build_telemetry(), screen=self.screen, waters=waters, hazards=hazards)
             self.screens.render(
                 self.screen,
                 self.screen_state,
@@ -1305,7 +1317,8 @@ class GameApp:
                             self._load_tower_floor()
                             return self._arena
                     telemetry = self._build_telemetry()
-                    self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen)
+                    waters, hazards = self.engine.get_active_terrain()
+                    self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen, waters=waters, hazards=hazards)
                     if not self.headless:
                         pygame.display.flip()
                     return self._arena
@@ -1436,7 +1449,8 @@ class GameApp:
                             self._load_dojo_step()
 
         telemetry = self._build_telemetry()
-        self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen)
+        waters, hazards = self.engine.get_active_terrain()
+        self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen, waters=waters, hazards=hazards)
         if not self.headless:
             pygame.display.flip()
         return self._arena

@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import pygame
 
 from blade_mind.client.input_handler import resolve_key_with_scancode
-from blade_mind.client.renderer import draw_hero_portrait, get_font, wrap_cjk_text
+from blade_mind.client.renderer import draw_hero_portrait, draw_weapon_icon, get_font, wrap_cjk_text
 from blade_mind.core.config import COLOR_PALETTE, WINDOW_HEIGHT, WINDOW_WIDTH, resolve_project_path
 from blade_mind.core.heroes import DEFAULT_HERO_ID, HERO_CATALOG, get_hero_spec
 from blade_mind.core.types import AIMode, GameMode, ScreenState, SouljadeSpec
@@ -252,28 +252,33 @@ class GameScreens:
     def _wrap_text(self, text: str, size: int, max_w: int, kind: str = "ui", max_lines: int = 4) -> List[str]:
         return wrap_cjk_text(text, size, max_w, kind=kind, max_lines=max_lines)
 
-    def _draw_glass_panel(self, screen: pygame.Surface, rect: pygame.Rect, alpha: int = 212) -> None:
+    def _draw_glass_panel(self, screen: pygame.Surface, rect: pygame.Rect, alpha: int = 186) -> None:
+        """Apple-style grayscale frosted glass panel (docs/frontend-spec.md v1: 1/6 blur + white sheen)."""
+        clip = rect.clip(screen.get_rect())
+        if clip.w >= 12 and clip.h >= 12:
+            try:
+                sub = screen.subsurface(clip).copy()
+                sw, sh = max(2, clip.w // 6), max(2, clip.h // 6)
+                blur = pygame.transform.smoothscale(sub, (sw, sh))
+                blur = pygame.transform.smoothscale(blur, (clip.w, clip.h))
+                sw2, sh2 = max(2, clip.w // 5), max(2, clip.h // 5)
+                blur = pygame.transform.smoothscale(pygame.transform.smoothscale(blur, (sw2, sh2)), (clip.w, clip.h))
+                screen.blit(blur, clip.topleft)
+            except (ValueError, pygame.error):
+                pass
         key = (rect.w, rect.h, int(alpha))
         panel = self._glass_cache.get(key)
         if panel is None:
             if len(self._glass_cache) > 64:
                 self._glass_cache.clear()
             panel = pygame.Surface(rect.size, pygame.SRCALPHA)
-            pygame.draw.rect(panel, (15, 18, 25, alpha), panel.get_rect(), border_radius=4)
-            pygame.draw.rect(panel, (92, 96, 108, 175), panel.get_rect(), 1, border_radius=4)
-            pygame.draw.rect(panel, (50, 54, 66, 95), panel.get_rect().inflate(-10, -10), 1, border_radius=2)
+            pygame.draw.rect(panel, (18, 20, 24, min(204, alpha)), panel.get_rect(), border_radius=14)
+            # Subtle white top frost sheen + clean 1px monochrome border (no red corner badges!)
+            sheen = pygame.Rect(14, 1, max(2, rect.w - 28), 2)
+            pygame.draw.rect(panel, (255, 255, 255, 58), sheen, border_radius=1)
+            pygame.draw.rect(panel, (230, 232, 238, 68), panel.get_rect(), 1, border_radius=14)
             self._glass_cache[key] = panel
         screen.blit(panel, rect.topleft)
-        # Signature antique-vermilion corner ticks
-        tk = 14
-        for cx, cy, sx, sy in (
-            (rect.x, rect.y, 1, 1),
-            (rect.right - 1, rect.y, -1, 1),
-            (rect.x, rect.bottom - 1, 1, -1),
-            (rect.right - 1, rect.bottom - 1, -1, -1),
-        ):
-            pygame.draw.line(screen, C["vermilion"], (cx, cy), (cx + sx * tk, cy), 2)
-            pygame.draw.line(screen, C["vermilion"], (cx, cy), (cx, cy + sy * tk), 2)
 
     def _reg_btn(
         self,
@@ -869,21 +874,23 @@ class GameScreens:
             self._draw_glass_panel(screen, r, alpha=234 if sel else (210 if hov else 188))
             if sel or hov:
                 pygame.draw.rect(screen, ws.accent if sel else C["ink_light"], r, 2 if sel else 1, border_radius=4)
-            em = pygame.Rect(r.x + 18, r.y + 24, 62, 62)
-            pygame.draw.rect(screen, (32, 36, 48), em, border_radius=4)
-            pygame.draw.rect(screen, ws.accent, em, 2, border_radius=4)
-            self._draw_text(screen, ws.short_tag, 32, ws.accent, em.center, "center", "brush", True)
-            self._draw_text(screen, ws.name, 26, C["ink_dark"], (r.x + 96, r.y + 12), "topleft", "brush", True)
-            self._draw_text(screen, f"特性 · {ws.trait_name}", 12, ws.accent, (r.x + 186, r.y + 20), "topleft", "ui", True)
-            for li, ln in enumerate(self._wrap_text(ws.trait_desc, 11, r.w - 116, "ui", 2)):
-                self._draw_text(screen, ln, 11, C["ink_mid"], (r.x + 96, r.y + 48 + li * 16), "topleft", "ui")
+            em_w = 104 if ws.weapon_id == "spear" else 68
+            em = pygame.Rect(r.x + 16, r.y + 24, em_w, 62)
+            if not draw_weapon_icon(screen, ws.weapon_id, em, border_color=(210, 214, 222) if sel else (82, 86, 98)):
+                self._draw_text(screen, ws.short_tag, 32, ws.accent, em.center, "center", "brush", True)
+            tx0 = em.right + 14
+            self._draw_text(screen, ws.name, 26, C["ink_dark"], (tx0, r.y + 12), "topleft", "brush", True)
+            self._draw_text(screen, f"特性 · {ws.trait_name}", 12, ws.accent, (tx0 + 84, r.y + 20), "topleft", "ui", True)
+            for li, ln in enumerate(self._wrap_text(ws.trait_desc, 11, r.right - tx0 - 16, "ui", 2)):
+                self._draw_text(screen, ln, 11, C["ink_mid"], (tx0, r.y + 48 + li * 16), "topleft", "ui")
             rng_v, spd_v, aeg_v = stats_map.get(ws.weapon_id, (0.7, 0.7, 0.7))
-            for k, (sn, sv) in enumerate((("射程", rng_v), ("攻速", spd_v), ("破罡", aeg_v))):
-                bx = r.x + 96 + k * 148
+            step_x = max(116, (r.right - tx0 - 16) // 3)
+            for k, (sn, sv) in enumerate((("距离", rng_v), ("攻速", spd_v), ("破罡", aeg_v))):
+                bx = tx0 + k * step_x
                 self._draw_text(screen, sn, 10, C["ink_mid"], (bx, r.y + 88), "topleft", "ui")
-                br = pygame.Rect(bx + 30, r.y + 92, 96, 7)
+                br = pygame.Rect(bx + 28, r.y + 92, max(56, step_x - 42), 7)
                 pygame.draw.rect(screen, (28, 32, 42), br, border_radius=3)
-                pygame.draw.rect(screen, ws.accent, (br.x, br.y, int(br.w * sv), br.h), border_radius=3)
+                pygame.draw.rect(screen, (236, 238, 244), (br.x, br.y, int(br.w * sv), br.h), border_radius=3)
             if sel:
                 tag = pygame.Rect(r.right - 56, r.y + 12, 44, 20)
                 pygame.draw.rect(screen, ws.accent, tag, border_radius=3)
@@ -1107,15 +1114,15 @@ class GameScreens:
                 rs = get_rarity_spec(item.rarity)
                 ws = get_weapon_spec(item.weapon_id)
                 pygame.draw.rect(screen, rs.color if active else (96, 102, 118), sr, 2 if active else 1, border_radius=4)
-                em = pygame.Rect(sr.x + 12, sr.y + 14, 50, 50)
-                pygame.draw.rect(screen, (18, 22, 30), em, border_radius=4)
-                pygame.draw.rect(screen, rs.color, em, 2, border_radius=4)
-                self._draw_text(screen, ws.short_tag, 22, rs.color, em.center, "center", "brush", True)
-                self._draw_text(screen, f"[{s_idx + 1}] {item.display_name}", 18, rs.color, (sr.x + 74, sr.y + 14), "topleft", "brush", True)
+                em_w = 88 if item.weapon_id == "spear" else 52
+                em = pygame.Rect(sr.x + 12, sr.y + 14, em_w, 50)
+                if not draw_weapon_icon(screen, item.weapon_id, em, border_color=rs.color):
+                    self._draw_text(screen, ws.short_tag, 22, rs.color, em.center, "center", "brush", True)
+                self._draw_text(screen, f"[{s_idx + 1}] {item.display_name}", 18, rs.color, (em.right + 12, sr.y + 14), "topleft", "brush", True)
                 self._draw_text(
                     screen,
                     f"攻击 ×{rs.dmg_mult:.2f} · 破罡 ×{rs.aegis_mult:.2f} · {ws.trait_name}",
-                    11, C["ink_mid"], (sr.x + 74, sr.y + 46), "topleft", "ui",
+                    11, C["ink_mid"], (em.right + 12, sr.y + 46), "topleft", "ui",
                 )
                 if active:
                     self._reg_btn(screen, pygame.Rect(sr.right - 166, sr.y + 25, 76, 28), "当前手持", "noop_locked", selected=True, accent=rs.color, font_size=11)
@@ -1286,10 +1293,10 @@ class GameScreens:
         pygame.draw.rect(screen, (24, 28, 40), wc, border_radius=5)
         pygame.draw.rect(screen, rs.color, wc, 2, border_radius=5)
         self._draw_text(screen, f"{rs.label_cn}品神兵", 12, rs.color, (wc.centerx, wc.y + 20), "center", "ui", True)
-        em = pygame.Rect(wc.centerx - 30, wc.y + 40, 60, 60)
-        pygame.draw.rect(screen, (16, 18, 26), em, border_radius=5)
-        pygame.draw.rect(screen, rs.color, em, 2, border_radius=5)
-        self._draw_text(screen, ws.short_tag, 30, rs.color, em.center, "center", "brush", True)
+        em_w = 132 if w_id == "spear" else 68
+        em = pygame.Rect(wc.centerx - em_w // 2, wc.y + 38, em_w, 64)
+        if not draw_weapon_icon(screen, w_id, em, border_color=rs.color):
+            self._draw_text(screen, ws.short_tag, 30, rs.color, em.center, "center", "brush", True)
         self._draw_text(screen, get_weapon_display_name(w_id, w_rar), 20, rs.color, (wc.centerx, wc.y + 122), "center", "brush", True)
         self._draw_text(screen, f"攻击 ×{rs.dmg_mult:.2f} · 破罡 ×{rs.aegis_mult:.2f}", 12, C["ink_dark"], (wc.centerx, wc.y + 152), "center", "ui", True)
         self._draw_text(screen, ws.trait_name, 11, C["ink_mid"], (wc.centerx, wc.y + 174), "center", "ui")

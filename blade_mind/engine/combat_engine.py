@@ -284,6 +284,9 @@ class CombatEngine:
         self.loot_phase: bool = False
         self.on_pickup_weapon = None  # Optional callback(fighter_id, weapon_id, rarity, replaced_weapon)
         self.on_drop_weapon = None    # Optional callback(fighter_id, weapon_id, rarity)
+        self._waters: Tuple = ()
+        self._hazards: List[dict] = []
+        self._water_flags: List[bool] = [False, False]
 
         self._blooms: List[_SoulBloomState] = []
         self._shrines: List[_BladeShrineState] = []
@@ -431,6 +434,108 @@ class CombatEngine:
         snap = self.get_snapshot()
         self.delay_buffer.reset(snap)
         return snap
+
+    def set_tower_terrain(self, waters=(), hazards=()) -> None:
+        """Install optional swimming WaterZones & telegraphed ArenaHazards for Tower floors."""
+        self._waters = tuple(waters)
+        self._hazards = [
+            {
+                "id": h.hazard_id,
+                "kind": h.kind,
+                "x": float(h.x),
+                "y": float(h.y),
+                "radius": float(h.radius),
+                "cycle_ticks": int(h.cycle_ticks),
+                "telegraph_ticks": int(h.telegraph_ticks),
+                "active_ticks": int(h.active_ticks),
+                "damage": float(h.damage),
+                "knockback_px": float(h.knockback_px),
+                "timer": 0,
+                "state": "idle",
+                "hit_ids": set(),
+            }
+            for h in hazards
+        ]
+        self._water_flags = [False, False]
+
+    def clear_tower_terrain(self) -> None:
+        self._waters = ()
+        self._hazards = []
+        self._water_flags = [False, False]
+
+    def is_in_water(self, fighter_id: int) -> bool:
+        return bool(self._water_flags[fighter_id]) if 0 <= fighter_id < 2 else False
+
+    def get_active_terrain(self) -> Tuple[Tuple, Tuple[dict, ...]]:
+        return (
+            self._waters,
+            tuple({k: v for k, v in h.items() if k != "hit_ids"} for h in self._hazards),
+        )
+
+    def _step_terrain_and_hazards(self, events: List[CombatEvent]) -> None:
+        if not self._waters and not self._hazards:
+            self._water_flags = [False, False]
+            return
+        for i in (0, 1):
+            f = self.fighters[i]
+            in_w = any(w.contains(f.x, f.y) for w in self._waters)
+            self._water_flags[i] = in_w
+            if in_w and f.state != FighterState.KO and math.hypot(f.vx, f.vy) > 5.0:
+                f.stamina = max(0.0, f.stamina - 0.16)
+        for h in self._hazards:
+            if h["kind"] == "spikes":
+                cyc = max(120, h["cycle_ticks"])
+                t = (h["timer"] + 1) % cyc
+                h["timer"] = t
+                tele_start = cyc - h["telegraph_ticks"] - h["active_ticks"]
+                act_start = cyc - h["active_ticks"]
+                if t < tele_start:
+                    h["state"] = "idle"
+                    h["hit_ids"].clear()
+                elif t < act_start:
+                    h["state"] = "telegraph"
+                    h["hit_ids"].clear()
+                else:
+                    h["state"] = "active"
+                    for i in (0, 1):
+                        f = self.fighters[i]
+                        if i in h["hit_ids"] or f.state == FighterState.KO or f.iframe_ticks > 0:
+                            continue
+                        if math.hypot(f.x - h["x"], f.y - h["y"]) <= h["radius"] + FIGHTER_RADIUS * 0.4:
+                            h["hit_ids"].add(i)
+                            f.apply_damage(h["damage"])
+                            if f.state not in (FighterState.EXECUTION, FighterState.ULTIMATE_V, FighterState.DISARMED):
+                                self._enter_hitstun(f, 18, events)
+                            self._apply_knockback(f, h["x"], h["y"], h["knockback_px"])
+                            self._record_event(events, EventType.WHITE_HIT, 1 - i, target_id=i, value=h["damage"], x=f.x, y=f.y, detail="hazard_spikes")
+            elif h["kind"] == "barrel" and h["state"] != "exploded":
+                if h["state"] == "idle":
+                    lit = any(
+                        f.is_active_attack_frame() and math.hypot(f.x - h["x"], f.y - h["y"]) <= h["radius"] + 96.0
+                        for f in self.fighters
+                    ) or any(
+                        math.hypot(p.x - h["x"], p.y - h["y"]) <= h["radius"] + p.radius + 14.0
+                        for p in self._projectiles
+                    )
+                    if lit:
+                        h["state"] = "telegraph"
+                        h["timer"] = h["telegraph_ticks"]
+                elif h["state"] == "telegraph":
+                    h["timer"] -= 1
+                    if h["timer"] <= 0:
+                        h["state"] = "exploded"
+                        for i in (0, 1):
+                            f = self.fighters[i]
+                            if f.state == FighterState.KO or f.iframe_ticks > 0:
+                                continue
+                            if math.hypot(f.x - h["x"], f.y - h["y"]) <= 120.0:
+                                f.apply_damage(h["damage"])
+                                f.burn_ticks = max(f.burn_ticks, 150)
+                                if f.state not in (FighterState.EXECUTION, FighterState.ULTIMATE_V, FighterState.DISARMED):
+                                    self._enter_hitstun(f, 26, events)
+                                self._apply_knockback(f, h["x"], h["y"], h["knockback_px"])
+                                self._record_event(events, EventType.FIREBALL_HIT, 1 - i, target_id=i, value=h["damage"], x=f.x, y=f.y, detail="hazard_barrel")
+                        self._record_event(events, EventType.FIREBALL_HIT, -1, x=h["x"], y=h["y"], detail="barrel_boom")
 
     def spawn_ground_drop(
         self,
@@ -791,10 +896,11 @@ class CombatEngine:
         # 5. Resolve portals (multi-floor transitions), ground loot/weapon pickups & bamboo stealth
         self._resolve_environment(events, cmds)
 
-        # 6. Resolve AoE skills, projectiles & hero tethers (same floor only!)
+        # 6. Resolve AoE skills, projectiles, terrain swimming/hazards & hero tethers
         for i in (0, 1):
             self._resolve_aoe_skills(self.fighters[i], self.fighters[1 - i], events)
         self._step_projectiles(events)
+        self._step_terrain_and_hazards(events)
         self._resolve_tethers(events)
 
         # 7. Resolve melee combat (same floor only!)
@@ -1328,6 +1434,14 @@ class CombatEngine:
                     if self._do_chuangbu(f, opp, cmd, events, was_charging=True):
                         return
                 if f.state_tick >= f.state_duration:
+                    # Issue #9 P1: Chuangbu slide momentum advances charge (+8 ticks toward next blue tier!)
+                    f.charge_ticks = min(CHARGE_MAX_HOLD_TICKS, f.charge_ticks + 8)
+                    if f.charge_ticks >= CHARGE_TIER2_TICKS and f.charge_tier < 2:
+                        f.charge_tier = 2
+                        self._record_event(events, EventType.CHARGE_TIER2, f.fighter_id, value=2.0, x=f.x, y=f.y)
+                    elif f.charge_ticks >= CHARGE_TIER1_TICKS and f.charge_tier < 1:
+                        f.charge_tier = 1
+                        self._record_event(events, EventType.CHARGE_TIER1, f.fighter_id, value=1.0, x=f.x, y=f.y)
                     # Seamless return to CHARGING with zero dead end-lag!
                     f.state = FighterState.CHARGING
                     f.state_tick = f.charge_ticks
@@ -1474,6 +1588,16 @@ class CombatEngine:
 
         # Neutral (IDLE / MOVE)
         c = cmd.combat
+        in_water = self.is_in_water(f.fighter_id)
+        # Issue #9 P2: 季沧海 V「迅烈如火」manual early cancel preserves proportional rage!
+        if c == CombatAction.ULTIMATE_V and f.hero_id == "ji_canghai" and f.awakened_ticks > 60:
+            hs = get_hero_spec(f.hero_id)
+            tot = max(1, hs.v_duration_ticks + (240 if f.has_jade("fentian") else 0))
+            refund = MAX_RAGE * 0.80 * min(1.0, f.awakened_ticks / tot)
+            f.awakened_ticks = 0
+            f.rage = min(MAX_RAGE, max(f.rage, refund))
+            self._record_event(events, EventType.DODGE_START, f.fighter_id, x=f.x, y=f.y, detail="cancel_ult")
+            return
         if c == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4 and f.silence_ticks <= 0:
             self._enter_ultimate_v(f)
             return
@@ -1486,7 +1610,7 @@ class CombatEngine:
         if c == CombatAction.DODGE and f.stamina >= f.dodge_cost - 1e-4:
             self._enter_dodge(f, opp, cmd, events, is_charge_cancel=False)
             return
-        if c == CombatAction.PARRY and f.stamina >= PARRY_STAMINA_COST - 1e-4:
+        if (not in_water) and c == CombatAction.PARRY and f.stamina >= PARRY_STAMINA_COST - 1e-4:
             self._enter_parry(f, opp, cmd, events)
             return
         if c == CombatAction.GRAPPLE_PILLAR and f.grapple_cd <= 0 and f.grapple_charges > 0:
@@ -1495,10 +1619,10 @@ class CombatEngine:
         if c == CombatAction.GRAPPLE_ENEMY and f.grapple_cd <= 0 and f.grapple_charges > 0:
             self._enter_grapple(f, opp, cmd, to_pillar=False, events=events)
             return
-        if c == CombatAction.HEAL_C and f.heal_charges > 0 and f.hp < f.max_hp - 15.0:
+        if (not in_water) and c == CombatAction.HEAL_C and f.heal_charges > 0 and f.hp < f.max_hp - 15.0:
             self._enter_healing(f, events)
             return
-        if c == CombatAction.HOLD_CHARGE:
+        if (not in_water) and c == CombatAction.HOLD_CHARGE:
             self._enter_charging(f, opp, cmd, events)
             return
         if c == CombatAction.WHITE_ATTACK:
@@ -1528,9 +1652,10 @@ class CombatEngine:
             f.vy = 0.0
             return
 
+        w_mult = 0.55 if self.is_in_water(f.fighter_id) else 1.0
         if st in (FighterState.IDLE, FighterState.MOVE):
             mvx, mvy = self._compute_move_vec(f, opp, cmd)
-            spd = MOVE_SPEED * f.speed_mult
+            spd = MOVE_SPEED * f.speed_mult * w_mult
             f.vx, f.vy = mvx * spd, mvy * spd
             f.x += f.vx * DT
             f.y += f.vy * DT
@@ -1538,7 +1663,7 @@ class CombatEngine:
 
         if st == FighterState.HEALING:
             mvx, mvy = self._compute_move_vec(f, opp, cmd)
-            spd = HEAL_MOVE_SPEED * f.speed_mult
+            spd = HEAL_MOVE_SPEED * f.speed_mult * w_mult
             f.vx, f.vy = mvx * spd, mvy * spd
             f.x += f.vx * DT
             f.y += f.vy * DT
@@ -1546,7 +1671,7 @@ class CombatEngine:
 
         if st == FighterState.CHARGING:
             mvx, mvy = self._compute_move_vec(f, opp, cmd)
-            spd = CHARGE_MOVE_SPEED * f.speed_mult
+            spd = CHARGE_MOVE_SPEED * f.speed_mult * w_mult
             f.vx, f.vy = mvx * spd, mvy * spd
             f.x += f.vx * DT
             f.y += f.vy * DT
@@ -1556,17 +1681,33 @@ class CombatEngine:
             ws = get_weapon_spec(f.weapon_id)
             u = f.state_tick / max(1, f.state_duration)
             # Silky Naraka slide burst: snappy front acceleration easing into crisp control
-            spd = ws.chuangbu_speed * (1.18 - 0.55 * u) * f.speed_mult
+            spd = ws.chuangbu_speed * (1.18 - 0.55 * u) * f.speed_mult * w_mult
             f.vx, f.vy = f.dodge_dir_x * spd, f.dodge_dir_y * spd
             f.x += f.vx * DT
             f.y += f.vy * DT
             return
 
         if st == FighterState.DODGE:
-            spd = DODGE_SPEED * f.speed_mult
+            spd = DODGE_SPEED * f.speed_mult * w_mult
             f.vx, f.vy = f.dodge_dir_x * spd, f.dodge_dir_y * spd
             f.x += f.vx * DT
             f.y += f.vy * DT
+            # Issue #9 P2: 季沧海「火男顶人」— awakened dodge shoulder-bump ignites enemy!
+            if (
+                f.hero_id == "ji_canghai"
+                and f.awakened_ticks > 0
+                and f.state_tick == 4
+                and f.floor == opp.floor
+                and opp.state != FighterState.KO
+                and opp.iframe_ticks <= 0
+                and math.hypot(opp.x - f.x, opp.y - f.y) <= 62.0
+            ):
+                dealt = opp.apply_damage(24.0 * f.dmg_mult)
+                opp.burn_ticks = max(opp.burn_ticks, 120)
+                self._apply_knockback(opp, f.x, f.y, 78.0)
+                if opp.state not in (FighterState.EXECUTION, FighterState.ULTIMATE_V, FighterState.DISARMED):
+                    self._enter_hitstun(opp, 14, events)
+                self._record_event(events, EventType.FIREBALL_HIT, f.fighter_id, target_id=opp.fighter_id, value=dealt, x=opp.x, y=opp.y, detail="tackle")
             return
 
         spec = f.current_attack_spec()

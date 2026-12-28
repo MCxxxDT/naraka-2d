@@ -932,7 +932,7 @@ def _shift_fighter(f: FighterSnapshot, cx: float, cy: float) -> FighterSnapshot:
 # ---------------------------------------------------------------------------
 # Renderer
 # ---------------------------------------------------------------------------
-SPR = 216
+SPR = 256
 SPC = SPR // 2
 MINIMAP_W = 144
 MINIMAP_H = 104
@@ -940,6 +940,7 @@ DRAWER_W = PANEL_WIDTH  # 320px translucent sliding AI-telemetry drawer
 
 _PORTRAIT_RAW_CACHE: Dict[str, pygame.Surface] = {}
 _PORTRAIT_CIRCLE_CACHE: Dict[Tuple[str, int, Tuple[int, int, int]], pygame.Surface] = {}
+_WEAPON_ICON_CACHE: Dict[str, Optional[pygame.Surface]] = {}
 
 
 def _build_gu_qinghan_portrait(size: int = 256) -> pygame.Surface:
@@ -1045,6 +1046,56 @@ def draw_hero_portrait(
     r = badge.get_rect(center=(int(center[0]), int(center[1])))
     surf.blit(badge, r)
     return r
+
+
+def get_weapon_icon_raw(weapon_id: str) -> Optional[pygame.Surface]:
+    """Load authentic Chinese weapon art icon (cached; None if file absent)."""
+    if weapon_id in _WEAPON_ICON_CACHE:
+        return _WEAPON_ICON_CACHE[weapon_id]
+    fname = f"assets/images/weapon_{weapon_id}.jpg"
+    p = resolve_project_path(fname)
+    candidates = [p, p.with_suffix(".png"), p.with_suffix(".webp")]
+    loaded: Optional[pygame.Surface] = None
+    for cp in candidates:
+        if cp.is_file():
+            try:
+                img = pygame.image.load(str(cp))
+                if pygame.display.get_surface() is not None:
+                    img = img.convert()
+                loaded = img
+                break
+            except pygame.error:
+                pass
+    _WEAPON_ICON_CACHE[weapon_id] = loaded
+    return loaded
+
+
+def draw_weapon_icon(
+    surf: pygame.Surface,
+    weapon_id: str,
+    rect: pygame.Rect,
+    border_color: Optional[Color] = None,
+) -> bool:
+    """Draw a weapon icon inside ``rect`` preserving aspect ratio (wide 768x384 spear safe)."""
+    raw = get_weapon_icon_raw(weapon_id)
+    pygame.draw.rect(surf, (16, 18, 22), rect, border_radius=8)
+    if raw is None:
+        if border_color is not None:
+            pygame.draw.rect(surf, border_color, rect, 1, border_radius=8)
+        return False
+    pad = 4
+    avail_w = max(8, rect.w - pad * 2)
+    avail_h = max(8, rect.h - pad * 2)
+    iw, ih = raw.get_size()
+    scale = min(avail_w / max(1, iw), avail_h / max(1, ih))
+    tw = max(1, int(round(iw * scale)))
+    th = max(1, int(round(ih * scale)))
+    scaled = pygame.transform.smoothscale(raw, (tw, th))
+    dest = scaled.get_rect(center=rect.center)
+    surf.blit(scaled, dest)
+    if border_color is not None:
+        pygame.draw.rect(surf, border_color, rect, 1, border_radius=8)
+    return True
 
 
 class InkRenderer:
@@ -1210,6 +1261,8 @@ class InkRenderer:
         events: Sequence[CombatEvent],
         telemetry: TelemetrySnapshot,
         screen: Optional[pygame.Surface] = None,
+        waters: Sequence[Any] = (),
+        hazards: Sequence[dict] = (),
     ) -> pygame.Surface:
         out = screen if screen is not None else self.screen
         self.frame += 1
@@ -1255,6 +1308,12 @@ class InkRenderer:
         self._draw_decals(cx, cy)
         self._draw_props(self.world, cx, cy)
         self._draw_floor_portals(self.world, floor_layout, arena, cx, cy, tower_mode=telemetry.tower_mode)
+        if waters or hazards:
+            self._draw_terrain_and_hazards(self.world, waters, hazards, cx, cy)
+            # Subtle diegetic swim indicator on the player when wading in water
+            p0 = arena.fighters[0]
+            if p0.floor == cur_floor and p0.state != FighterState.KO and any(w.contains(p0.x, p0.y) for w in waters):
+                self.text_outlined(self.over, "涉水 · 禁蓄振", 11, (164, 232, 248), C["obsidian"], (p0.x - cx, p0.y - cy + 38), "center", "ui")
         self._draw_soul_blooms(self.world, arena, cur_floor, cx, cy)
         self._draw_blade_shrines(self.world, arena, cur_floor, cx, cy)
         self._draw_ground_drops(self.world, arena, cur_floor, cx, cy)
@@ -1417,6 +1476,105 @@ class InkRenderer:
             tag = f"敌方在此 · {p.label}" if leads_to_opp else p.label
             tag_y = sy + rad + 16 if sy < 140 else sy - rad - 10
             self.text_outlined(surf, tag, 12, C["ink_dark"], C["obsidian"], (sx, tag_y), "center", "ui")
+
+    def _draw_terrain_and_hazards(
+        self,
+        surf: pygame.Surface,
+        waters: Sequence[Any],
+        hazards: Sequence[dict],
+        cx: float,
+        cy: float,
+    ) -> None:
+        """Render pure-2D swimming ponds and telegraphed Tower arena traps (spikes / barrels)."""
+        t_anim = self.frame * 0.045
+        for w in waters:
+            sx, sy = int(w.x - cx), int(w.y - cy)
+            rx, ry = int(w.rx), int(w.ry)
+            if sx + rx < -40 or sx - rx > WINDOW_WIDTH + 40 or sy + ry < -40 or sy - ry > WINDOW_HEIGHT + 40:
+                continue
+            is_spring = "温泉" in w.label
+            is_frost = "寒潭" in w.label
+            outer_col = (146, 126, 98) if is_spring else ((112, 178, 214) if is_frost else (76, 118, 112))
+            body_col = (68, 134, 148, 146) if is_spring else ((48, 108, 152, 156) if is_frost else (44, 102, 108, 152))
+            inner_col = (118, 198, 206, 82) if is_spring else ((136, 214, 246, 78) if is_frost else (92, 172, 168, 76))
+            # Stone basin bank + layered translucent water ellipse
+            pygame.draw.ellipse(surf, outer_col, (sx - rx - 6, sy - ry - 5, rx * 2 + 12, ry * 2 + 10))
+            w_rect = pygame.Rect(sx - rx, sy - ry, rx * 2, ry * 2)
+            w_surf = pygame.Surface((w_rect.w, w_rect.h), pygame.SRCALPHA)
+            pygame.draw.ellipse(w_surf, body_col, (0, 0, w_rect.w, w_rect.h))
+            pygame.draw.ellipse(w_surf, inner_col, (int(w_rect.w * 0.12), int(w_rect.h * 0.12), int(w_rect.w * 0.76), int(w_rect.h * 0.76)))
+            # Soft animated ripples
+            for k in range(3):
+                phase = (t_anim + k * 0.37) % 1.0
+                rr_x = int(w_rect.w * (0.16 + 0.28 * phase))
+                rr_y = int(w_rect.h * (0.16 + 0.28 * phase))
+                ra = int((1.0 - phase) * 110)
+                if ra > 8:
+                    pygame.draw.ellipse(w_surf, (218, 246, 252, ra), (w_rect.w // 2 - rr_x, w_rect.h // 2 - rr_y, rr_x * 2, rr_y * 2), 1)
+            surf.blit(w_surf, w_rect.topleft)
+            # Subtle lotus pads on lotus ponds
+            if "荷" in w.label or "莲" in w.label or "玉" in w.label:
+                for lx_off, ly_off, lr in ((-0.42, -0.18, 10), (0.36, 0.22, 12), (-0.18, 0.34, 8)):
+                    lx, ly = int(sx + rx * lx_off), int(sy + ry * ly_off)
+                    pygame.draw.circle(surf, (58, 118, 72), (lx, ly), lr)
+                    pygame.draw.circle(surf, (92, 154, 96), (lx - 1, ly - 1), max(2, lr - 2), 1)
+                pygame.draw.circle(surf, (238, 182, 194), (int(sx + rx * 0.36), int(sy + ry * 0.22)), 4)
+            pygame.draw.ellipse(surf, (186, 232, 236), w_rect, 1)
+            self.text_outlined(surf, f"{w.label} · 涉水慢/禁蓄振", 11, (206, 240, 246), C["obsidian"], (sx, sy + ry + 12), "center", "ui")
+
+        for h in hazards:
+            sx, sy = int(h["x"] - cx), int(h["y"] - cy)
+            rad = int(h["radius"])
+            if sx + 140 < 0 or sx - 140 > WINDOW_WIDTH or sy + 140 < 0 or sy - 140 > WINDOW_HEIGHT:
+                continue
+            kind = h["kind"]
+            st = h["state"]
+            if kind == "spikes":
+                if st == "idle":
+                    pygame.draw.circle(surf, (42, 42, 46), (sx, sy), rad)
+                    pygame.draw.circle(surf, (96, 98, 106), (sx, sy), rad, 2)
+                    for k in range(6):
+                        a = k * TAU / 6
+                        px_h, py_h = int(sx + math.cos(a) * rad * 0.56), int(sy + math.sin(a) * rad * 0.56)
+                        pygame.draw.circle(surf, (18, 18, 22), (px_h, py_h), 5)
+                        pygame.draw.circle(surf, (84, 86, 92), (px_h, py_h), 5, 1)
+                elif st == "telegraph":
+                    pulse = 0.55 + 0.45 * math.sin(self.frame * 0.42)
+                    pygame.draw.circle(self.under, (242, 174, 52, int(48 + 44 * pulse)), (sx, sy), rad)
+                    dashed_circle(self.under, (252, 198, 64, 245), (sx, sy), rad + 4, 3, 20, self.frame * 0.08)
+                    pygame.draw.circle(surf, (56, 48, 38), (sx, sy), rad, 2)
+                    self.text_outlined(self.over, "地刺预警!", 11, (255, 222, 128), C["obsidian"], (sx, sy - rad - 10), "center", "ui")
+                else:  # active
+                    pygame.draw.circle(surf, (78, 26, 26), (sx, sy), rad)
+                    pygame.draw.circle(surf, (238, 74, 62), (sx, sy), rad, 3)
+                    for k in range(7):
+                        a = k * TAU / 6 if k < 6 else 0.0
+                        dist = rad * 0.56 if k < 6 else 0.0
+                        px_h, py_h = int(sx + math.cos(a) * dist), int(sy + math.sin(a) * dist)
+                        pygame.draw.polygon(surf, (226, 232, 242), [(px_h - 6, py_h + 6), (px_h, py_h - 18), (px_h + 6, py_h + 6)])
+                        pygame.draw.polygon(surf, (226, 62, 54), [(px_h - 2, py_h - 6), (px_h, py_h - 18), (px_h + 2, py_h - 6)])
+            elif kind == "barrel":
+                if st == "exploded":
+                    pygame.draw.circle(self.under, (22, 18, 18, 165), (sx, sy), rad + 18)
+                    pygame.draw.circle(self.under, (64, 42, 32, 110), (sx, sy), rad + 8, 2)
+                elif st == "idle":
+                    pygame.draw.ellipse(surf, (12, 10, 12), (sx - rad + 2, sy - rad + 8, rad * 2 - 4, rad * 2 - 6))
+                    pygame.draw.circle(surf, (132, 42, 34), (sx, sy), rad - 3)
+                    pygame.draw.circle(surf, (46, 36, 34), (sx, sy), rad - 3, 3)
+                    pygame.draw.circle(surf, (192, 146, 68), (sx, sy), rad - 9, 2)
+                    self.text_outlined(surf, "火", 13, (255, 224, 152), (92, 24, 18), (sx, sy), "center", "brush")
+                else:  # telegraph countdown fuse before blast!
+                    pulse = 0.5 + 0.5 * math.sin(self.frame * 0.55)
+                    tele_max = max(1, h.get("telegraph_ticks", 36))
+                    frac = clamp(h.get("timer", 0) / tele_max)
+                    pygame.draw.circle(self.under, (238, 66, 38, int(36 + 52 * pulse)), (sx, sy), 120)
+                    dashed_circle(self.under, (255, 112, 62, 240), (sx, sy), 120, 2, 28, -self.frame * 0.1)
+                    pygame.draw.circle(surf, (236, 86, 42), (sx, sy), rad - 2)
+                    pygame.draw.circle(surf, (255, 226, 132), (sx, sy), rad - 2, 3)
+                    pts = arc_pts(sx, sy, rad + 8, -math.pi / 2, -math.pi / 2 + TAU * frac, 24)
+                    if len(pts) > 1:
+                        pygame.draw.lines(self.over, (255, 214, 96, 250), False, pts, 3)
+                    self.text_outlined(self.over, "即将引爆!", 11, (255, 218, 128), C["obsidian"], (sx, sy - rad - 12), "center", "ui")
 
     def _draw_soul_blooms(self, surf: pygame.Surface, arena: ArenaSnapshot, cur_floor: int, cx: float, cy: float) -> None:
         pulse = 0.5 + 0.5 * math.sin(self.frame * 0.14)
@@ -2389,11 +2547,11 @@ class InkRenderer:
                 f_hand2 = pol(sh_x - dir_x * 6, sh_y + 10, ang + 0.35 * dir_x, 14)
                 pygame.draw.line(spr, arm_col, (sh_x - dir_x * 6, sh_y + 4), f_hand2, 5)
                 pygame.draw.circle(spr, skin, (int(f_hand2[0]), int(f_hand2[1])), 3)
-                self._draw_chinese_weapon(spr, "fist_blade", f_hand1, pol(f_hand1[0], f_hand1[1], ang, 28), w_aura, glow_w, ang)
-                self._draw_chinese_weapon(spr, "fist_blade", f_hand2, pol(f_hand2[0], f_hand2[1], ang + 0.25 * dir_x, 26), w_aura, glow_w, ang + 0.25 * dir_x)
+                self._draw_chinese_weapon(spr, "fist_blade", f_hand1, pol(f_hand1[0], f_hand1[1], ang, 24), w_aura, glow_w, ang)
+                self._draw_chinese_weapon(spr, "fist_blade", f_hand2, pol(f_hand2[0], f_hand2[1], ang + 0.25 * dir_x, 22), w_aura, glow_w, ang + 0.25 * dir_x)
             else:
-                wlen = 74 if ws.weapon_id == "spear" else 52
-                base_pt = pol(hx, hy, ang + math.pi, 14) if ws.weapon_id == "spear" else (hx, hy)
+                wlen = 96 if ws.weapon_id == "spear" else 52
+                base_pt = pol(hx, hy, ang + math.pi, 28) if ws.weapon_id == "spear" else (hx, hy)
                 tip_pt = pol(hx, hy, ang, wlen)
                 self._draw_chinese_weapon(spr, ws.weapon_id, base_pt, tip_pt, w_aura, glow_w or (3 if w_aura else 0), ang)
         else:

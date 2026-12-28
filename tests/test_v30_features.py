@@ -72,12 +72,12 @@ def test_fist_blade_chuangbu_preserves_charge_and_dashes() -> None:
     assert snap.fighters[0].blue_armor is True
     assert 4.0 < snap.fighters[0].x - x_before < 25.0  # Smooth slide, NOT 73px instant teleport!
 
-    # Complete remaining 10 slide ticks -> seamlessly returns to CHARGING with full distance & charge!
+    # Complete remaining 10 slide ticks -> seamlessly returns to CHARGING with +8 Chuangbu momentum!
     for _ in range(10):
         snap, _ = eng.step(ActionCommand(MoveDir.IDLE, CombatAction.HOLD_CHARGE), ActionCommand())
     assert snap.fighters[0].state == FighterState.CHARGING
     assert snap.fighters[0].x > x_before + 55.0
-    assert snap.fighters[0].charge_ticks == c_before + 10
+    assert snap.fighters[0].charge_ticks == c_before + 10 + 8
     assert snap.fighters[0].blue_armor is True
 
     # Verify InputHandler NEVER swallows held LMB during 拳刃「闯步」!
