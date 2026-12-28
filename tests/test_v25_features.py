@@ -61,13 +61,20 @@ def test_spacious_arena_and_six_floor_topology() -> None:
         assert snap.fighters[0].floor == nxt
         assert any(e.event_type == EventType.FLOOR_CHANGE for e in evs)
 
-    # 5F sky eave drop -> 0F courtyard
-    drop_5 = next(p for p in FLOOR_LAYOUTS[5].portals if p.target_floor == 0)
-    eng.fighters[0].floor = 5
-    eng.fighters[0].floor_cd = 0
-    eng.fighters[0].x, eng.fighters[0].y = drop_5.x, drop_5.y
-    snap, _ = eng.step(ActionCommand(), ActionCommand())
-    assert snap.fighters[0].floor == 0
+    # Strict adjacent-floor invariant (v4.1): NO multi-floor jumps anywhere!
+    for fid in range(NUM_FLOORS):
+        for p in FLOOR_LAYOUTS[fid].portals:
+            assert abs(p.target_floor - fid) == 1, f"Non-adjacent portal {p.portal_id}: {fid} -> {p.target_floor}"
+    # Walk back down 7 -> 6 -> ... -> 0
+    for cur in range(NUM_FLOORS - 1, 0, -1):
+        nxt = cur - 1
+        portal = find_portal_toward_floor(cur, nxt)
+        assert portal is not None and portal.target_floor == nxt
+        eng.fighters[0].floor = cur
+        eng.fighters[0].floor_cd = 0
+        eng.fighters[0].x, eng.fighters[0].y = portal.x, portal.y
+        snap, _ = eng.step(ActionCommand(), ActionCommand())
+        assert snap.fighters[0].floor == nxt
 
     # F2 LOS helper MUST respect indoor walls (1F folding screen, 2F tea table)
     assert line_intersects_any_pillar(480.0, 120.0, 480.0, 280.0, floor_id=1) is True

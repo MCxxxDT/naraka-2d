@@ -57,8 +57,11 @@ def test_game_app_spectator_full_match_and_hotkeys() -> None:
         assert app._latest_review is not None
         assert Path(app._latest_review.report_path).is_file()
 
-    # Clean restart works without raising
-    app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_r)])
+    # v4.1: accidental mid-combat [R] is guarded; pause-menu restart (or post-match [R]) resets cleanly
+    if app._arena.match_over or app._arena.round_over:
+        app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_r)])
+    else:
+        app.restart_match()
     assert app._arena.tick == 0
     assert not app._arena.match_over
     pygame.quit()

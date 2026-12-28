@@ -209,6 +209,15 @@ class ShowdownCampaign:
         self.last_xp_gained: int = 0
         self.last_leveled_up: int = 0
 
+        # v4.1 persistent Infinite Tower progress & loadout save (unlimited floors!)
+        self.tower_next_floor: int = 1
+        self.tower_best_floor: int = 1
+        self.tower_last_status: str = "new"  # "new" | "cleared" | "dead"
+        self.tower_saved_hp: float = 0.0
+        self.tower_saved_heals: int = 2
+        self.tower_saved_grapples: int = 3
+        self.tower_inventory_data: dict = {}
+
         if self._save_path is not None and self._save_path.is_file():
             self.load_progress()
 
@@ -240,6 +249,13 @@ class ShowdownCampaign:
                 "selected_weapon_id": self.selected_weapon_id,
                 "rounds_observed": self.habit_profile.rounds_observed,
                 "style_prior": list(self.habit_profile.style_prior),
+                "tower_next_floor": self.tower_next_floor,
+                "tower_best_floor": self.tower_best_floor,
+                "tower_last_status": self.tower_last_status,
+                "tower_saved_hp": self.tower_saved_hp,
+                "tower_saved_heals": self.tower_saved_heals,
+                "tower_saved_grapples": self.tower_saved_grapples,
+                "tower_inventory_data": self.tower_inventory_data,
             }
             self._save_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError:
@@ -265,8 +281,49 @@ class ShowdownCampaign:
                 s = sum(vals)
                 if s > 1e-6:
                     self.habit_profile.style_prior = [v / s for v in vals]
+            self.tower_next_floor = max(1, int(data.get("tower_next_floor", 1) or 1))
+            self.tower_best_floor = max(self.tower_next_floor, int(data.get("tower_best_floor", 1) or 1))
+            raw_st = str(data.get("tower_last_status", "new"))
+            self.tower_last_status = raw_st if raw_st in ("new", "cleared", "dead") else "new"
+            self.tower_saved_hp = max(0.0, float(data.get("tower_saved_hp", 0.0) or 0.0))
+            self.tower_saved_heals = max(0, int(data.get("tower_saved_heals", 2) or 0))
+            self.tower_saved_grapples = max(0, int(data.get("tower_saved_grapples", 3) or 0))
+            inv_d = data.get("tower_inventory_data")
+            self.tower_inventory_data = inv_d if isinstance(inv_d, dict) else {}
         except (OSError, ValueError, KeyError, TypeError):
             pass
+
+    def save_tower_checkpoint(
+        self,
+        next_floor: int,
+        status: str,
+        hp: float,
+        heals: int,
+        grapples: int,
+        inventory_dict: Optional[dict] = None,
+    ) -> None:
+        self.tower_next_floor = max(1, int(next_floor))
+        self.tower_best_floor = max(self.tower_best_floor, self.tower_next_floor)
+        self.tower_last_status = status if status in ("new", "cleared", "dead") else "cleared"
+        self.tower_saved_hp = max(0.0, float(hp))
+        self.tower_saved_heals = max(0, int(heals))
+        self.tower_saved_grapples = max(0, int(grapples))
+        if inventory_dict is not None:
+            self.tower_inventory_data = inventory_dict
+        self.save_progress()
+
+    def reset_tower_progress(self, full_hp: float = 0.0) -> None:
+        self.tower_next_floor = 1
+        self.tower_last_status = "new"
+        self.tower_saved_hp = max(0.0, float(full_hp))
+        self.tower_saved_heals = 2
+        self.tower_saved_grapples = 3
+        self.tower_inventory_data = {}
+        self.save_progress()
+
+    def roll_tower_jade_drop(self) -> Optional[SouljadeSpec]:
+        pool = [j for j in SOULJADE_CATALOG if j.jade_id not in self.owned_jades]
+        return self._rng.choice(pool) if pool else None
 
     @property
     def total_stages(self) -> int:

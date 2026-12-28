@@ -367,7 +367,9 @@ class InputHandler:
                 elif k == pygame.K_F4:
                     flags.toggle_dda = True
                 elif k == pygame.K_r:
-                    flags.restart = True
+                    # Guard against accidental mid-combat [R] restarts right next to [E]/[F]/[T]!
+                    if match_over or (arena is not None and arena.round_over):
+                        flags.restart = True
                 elif k == pygame.K_h:
                     flags.open_report = True
                 elif k == pygame.K_m:

@@ -232,10 +232,14 @@ def test_input_hotkeys_movement_and_aim():
     assert h.process([key(True, pygame.K_1)], arena)[1].switch_ai == AIMode.RULE_FSM
     for k, attr in [(pygame.K_F1, "toggle_spectator"), (pygame.K_F2, "toggle_debug"),
                     (pygame.K_F3, "toggle_slowmo"), (pygame.K_F4, "toggle_dda"),
-                    (pygame.K_r, "restart"), (pygame.K_h, "open_report"), (pygame.K_ESCAPE, "toggle_pause")]:
+                    (pygame.K_h, "open_report"), (pygame.K_ESCAPE, "toggle_pause")]:
         _, fl = h.process([key(True, k)], arena)
         assert getattr(fl, attr) is True, attr
-        assert h.process([], arena)[1] == UIFlags()
+    # v4.1: [R] is guarded mid-combat to prevent accidental restarts; allowed on round/match end
+    assert h.process([key(True, pygame.K_r)], arena)[1].restart is False
+    assert h.process([key(True, pygame.K_r)], make_arena(round_over=True))[1].restart is True
+    assert h.process([key(True, pygame.K_r)], make_arena(match_over=True))[1].restart is True
+    assert h.process([], arena)[1] == UIFlags()
     assert h.process([pygame.event.Event(pygame.QUIT)], arena)[1].quit is True
 
     # movement: W + D -> normalized up-right; arrows too

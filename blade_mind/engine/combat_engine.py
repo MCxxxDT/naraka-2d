@@ -453,6 +453,8 @@ class CombatEngine:
                 label = f"飞索线轴 x{amount}"
             elif kind == "medkit":
                 label = f"返魂药包 +{amount}HP"
+            elif kind == "loot_box":
+                label = "首领魂冢 · 舔包"
         st = _GroundDropState(
             drop_id=self._next_drop_id,
             kind=kind,
@@ -482,8 +484,11 @@ class CombatEngine:
             dist = math.hypot(d.x - f.x, d.y - f.y)
             if dist <= INTERACT_RADIUS_PX and dist < best_d:
                 best_d = dist
-                verb = "拾回" if (d.kind == "weapon" and d.owner_id == 0) else "拾取"
-                best_txt = f"[E] {verb} {d.label}"
+                if d.kind == "loot_box":
+                    best_txt = f"[E] 开启 {d.label}"
+                else:
+                    verb = "拾回" if (d.kind == "weapon" and d.owner_id == 0) else "拾取"
+                    best_txt = f"[E] {verb} {d.label}"
                 best_pos = (d.x, d.y)
         if best_txt:
             return best_txt, best_pos
@@ -939,16 +944,35 @@ class CombatEngine:
 
         if new_state in (FighterState.WHITE_1, FighterState.WHITE_2):
             self._record_event(
-                events, EventType.WHITE_SWING, f.fighter_id, x=f.x, y=f.y, detail=f"white_{combo_step}"
+                events, EventType.WHITE_SWING, f.fighter_id, x=f.x, y=f.y,
+                detail=f"white_{combo_step}:feisuo" if force_blue else f"white_{combo_step}",
             )
         elif new_state == FighterState.WHITE_3:
             self._record_event(
-                events, EventType.BLUE_RELEASE, f.fighter_id, value=0.5, x=f.x, y=f.y, detail="white_3_blue"
+                events, EventType.BLUE_RELEASE, f.fighter_id, value=0.5, x=f.x, y=f.y,
+                detail="white_3_blue:feisuo" if force_blue else "white_3_blue",
             )
         elif new_state == FighterState.BLUE_RELEASE_1:
-            self._record_event(events, EventType.BLUE_RELEASE, f.fighter_id, value=1.0, x=f.x, y=f.y)
+            self._record_event(
+                events, EventType.BLUE_RELEASE, f.fighter_id, value=1.0, x=f.x, y=f.y,
+                detail="feisuo_blue" if force_blue else "",
+            )
         elif new_state == FighterState.BLUE_RELEASE_2:
-            self._record_event(events, EventType.BLUE_RELEASE, f.fighter_id, value=2.0, x=f.x, y=f.y)
+            if f.has_jade("shihun"):
+                # 噬魂斩: launch a fast flying indigo crescent blade wave extending reach!
+                self._spawn_projectile(
+                    f, "blade_wave", speed=760.0, radius=30.0, life_ticks=18,
+                    damage=68.0, knockback_px=125.0,
+                )
+                self._record_event(
+                    events, EventType.BLUE_RELEASE, f.fighter_id, value=2.0, x=f.x, y=f.y,
+                    detail="shihun_feisuo" if force_blue else "shihun",
+                )
+            else:
+                self._record_event(
+                    events, EventType.BLUE_RELEASE, f.fighter_id, value=2.0, x=f.x, y=f.y,
+                    detail="feisuo_blue" if force_blue else "",
+                )
 
     def _enter_dodge(
         self,
@@ -1248,7 +1272,7 @@ class CombatEngine:
 
         if st == FighterState.HEALING:
             c = cmd.combat
-            if c == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4:
+            if c == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4 and f.silence_ticks <= 0:
                 self._enter_ultimate_v(f)
                 return
             if c == CombatAction.DODGE and f.stamina >= f.dodge_cost - 1e-4:
@@ -1383,7 +1407,7 @@ class CombatEngine:
         if st in (FighterState.WHITE_1, FighterState.WHITE_2):
             f.state_tick += 1
             spec = ws.white_1 if st == FighterState.WHITE_1 else ws.white_2
-            if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4:
+            if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4 and f.silence_ticks <= 0:
                 self._enter_ultimate_v(f)
                 return
             if spec.cancel_start <= f.state_tick <= spec.cancel_end:
@@ -1407,7 +1431,7 @@ class CombatEngine:
             return
 
         if st == FighterState.CHARGING:
-            if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4:
+            if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4 and f.silence_ticks <= 0:
                 self._enter_ultimate_v(f)
                 return
             if cmd.combat == CombatAction.DODGE:
@@ -1813,7 +1837,7 @@ class CombatEngine:
                 best_idx = -1
                 best_d = 1e9
                 for idx_d, d in enumerate(self._ground_drops):
-                    if d.floor != f.floor:
+                    if d.floor != f.floor or d.kind == "loot_box":
                         continue
                     dist = math.hypot(d.x - f.x, d.y - f.y)
                     if dist <= INTERACT_RADIUS_PX and dist < best_d:
@@ -1985,18 +2009,32 @@ class CombatEngine:
                 if p.silence_ticks > 0:
                     opp.silence_ticks = max(opp.silence_ticks, p.silence_ticks)
                 if opp.max_aegis > 0 and opp.aegis > 0:
-                    opp.aegis = max(0.0, opp.aegis - (62.0 if p.kind == "fireball" else 42.0))
+                    aegis_dmg = 62.0 if p.kind == "fireball" else (60.0 if p.kind == "blade_wave" else 42.0)
+                    opp.aegis = max(0.0, opp.aegis - aegis_dmg)
                     if opp.aegis <= 0.0:
                         self._enter_aegis_broken(opp, owner, events)
-                if opp.state not in (FighterState.EXECUTION, FighterState.ULTIMATE_V, FighterState.AEGIS_BROKEN):
+                if opp.state not in (
+                    FighterState.EXECUTION,
+                    FighterState.ULTIMATE_V,
+                    FighterState.AEGIS_BROKEN,
+                    FighterState.DISARMED,
+                ):
                     self._enter_hitstun(opp, 28, events)
                 self._apply_knockback(opp, p.x - p.vx * DT, p.y - p.vy * DT, p.knockback_px)
                 self._resolve_collisions()
                 self.hitstop_ticks = max(self.hitstop_ticks, 5)
-                ev_type = EventType.FIREBALL_HIT if p.kind == "fireball" else EventType.BREAK_F_TRIGGER
+                if p.kind == "fireball":
+                    ev_type = EventType.FIREBALL_HIT
+                    ev_det = f"{owner.hero_id}:fireball"
+                elif p.kind == "blade_wave":
+                    ev_type = EventType.BLUE_HIT
+                    ev_det = "shihun_wave"
+                else:
+                    ev_type = EventType.BREAK_F_TRIGGER
+                    ev_det = f"{owner.hero_id}:{p.kind}"
                 self._record_event(
                     events, ev_type, p.owner_id, target_id=opp.fighter_id, value=dealt, x=opp.x, y=opp.y,
-                    detail=f"{owner.hero_id}:{p.kind}",
+                    detail=ev_det,
                 )
                 continue
             alive.append(p)
@@ -2289,12 +2327,18 @@ class CombatEngine:
             self._enter_idle(dfn)
             dfn.add_rage(RAGE_ON_PARRY_SUCCESS)
             dfn.can_execute_ticks = EXECUTION_WINDOW_TICKS
+            jinshi_healed = 0.0
             if dfn.has_jade("jinshi"):
-                dfn.heal(180.0)
+                jinshi_healed = dfn.heal(180.0)
+
+            # Crisp recoil knockback so disarm stagger feels weighty & unmistakable!
+            self._apply_knockback(att, dfn.x, dfn.y, 85.0)
+            self._resolve_collisions()
 
             self.hitstop_ticks = max(self.hitstop_ticks, PARRY_HITSTOP_TICKS)
             mid_x, mid_y = (att.x + dfn.x) * 0.5, (att.y + dfn.y) * 0.5
-            self._record_event(events, EventType.PARRY_SUCCESS, dfn.fighter_id, target_id=att.fighter_id, x=mid_x, y=mid_y)
+            parry_det = f"jinshi:+{int(round(jinshi_healed))}" if dfn.has_jade("jinshi") else ""
+            self._record_event(events, EventType.PARRY_SUCCESS, dfn.fighter_id, target_id=att.fighter_id, x=mid_x, y=mid_y, detail=parry_det)
             if dropped_info:
                 self._record_event(events, EventType.WEAPON_DROP, att.fighter_id, x=dx_d, y=dy_d, detail=dropped_info)
 
@@ -2313,7 +2357,8 @@ class CombatEngine:
             att.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
             dfn.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
             self._record_event(
-                events, EventType.BLUE_ARMOR_ABSORB, dfn.fighter_id, target_id=att.fighter_id, value=dealt, x=dfn.x, y=dfn.y
+                events, EventType.BLUE_ARMOR_ABSORB, dfn.fighter_id, target_id=att.fighter_id, value=dealt, x=dfn.x, y=dfn.y,
+                detail="jingang" if dfn.has_jade("jingang") else "",
             )
             return
 
@@ -2325,8 +2370,10 @@ class CombatEngine:
         pojun_mult = 1.25 if (att.has_jade("pojun") and dfn.state in (FighterState.DISARMED, FighterState.AEGIS_BROKEN)) else 1.0
         raw_dmg = spec.damage * att.dmg_mult * aegis_mult * pojun_mult
         dealt = dfn.apply_damage(raw_dmg)
+        lianhuan_proc = False
         if not spec.is_blue and att.has_jade("lianhuan"):
             att.stamina = min(att.max_stamina, att.stamina + 10.0)
+            lianhuan_proc = True
         att.add_rage(dealt * RAGE_ON_DEAL_DMG_RATIO)
         dfn.add_rage(dealt * RAGE_ON_TAKE_DMG_RATIO)
 
@@ -2341,6 +2388,7 @@ class CombatEngine:
             FighterState.ULTIMATE_V,
             FighterState.BREAK_F,
             FighterState.AEGIS_BROKEN,
+            FighterState.DISARMED,
         ):
             self._enter_hitstun(dfn, spec.hitstun, events)
             att_ws = get_weapon_spec(att.weapon_id)
@@ -2361,6 +2409,8 @@ class CombatEngine:
         self._resolve_collisions()
 
         detail_tag = "vs_heal" if was_healing else ("vs_parry" if was_parry else "")
+        if lianhuan_proc:
+            detail_tag = f"{detail_tag}:lianhuan" if detail_tag else "lianhuan"
         if att.state == FighterState.EXECUTION:
             self.hitstop_ticks = max(self.hitstop_ticks, HEAVY_HITSTOP_TICKS)
             self._record_event(events, EventType.EXECUTION_HIT, att.fighter_id, target_id=dfn.fighter_id, value=dealt, x=dfn.x, y=dfn.y)

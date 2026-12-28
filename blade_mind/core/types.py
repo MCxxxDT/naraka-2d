@@ -93,6 +93,7 @@ class ScreenState(IntEnum):
     SHOWDOWN_HUB = 7
     SHOWDOWN_PREP = 8
     BACKPACK = 9
+    LOOT_BOX = 10
 
 
 class PlayerStyle(IntEnum):
@@ -477,6 +478,9 @@ class TelemetrySnapshot:
     tower_cleared_awaiting_exit: bool = False
     boss_vision_range: float = 430.0
     boss_counter_tag: str = ""
-    boss_affix_label: str = ""
+    tower_affix_label: str = ""
     inventory_count: int = 0
     interact_prompt: str = ""
+    equipped_jade_ids: Tuple[str, ...] = ()
+    tower_next_floor: int = 1
+    tower_last_status: str = "new"

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from blade_mind.ai.boss_trainer import BossCounterPlan
 from blade_mind.core.types import WeaponItemSnapshot
@@ -23,6 +23,7 @@ from blade_mind.core.weapons import (
 from blade_mind.core.world_map import NUM_FLOORS
 
 MAX_BAG_WEAPONS: int = 8
+MAX_EQUIPPED_SOULJADES: int = 6
 
 
 @dataclass
@@ -47,13 +48,115 @@ class PlayerInventory:
     bag: List[WeaponItem] = field(default_factory=list)
     heal_pills: int = 2
     grapple_spools: int = 3
+    equipped_jades: List[str] = field(default_factory=list)
+    spare_jades: List[str] = field(default_factory=list)
 
-    def reset_for_tower(self, start_weapon_id: str = DEFAULT_WEAPON_ID, start_rarity: str = "white") -> None:
+    def reset_for_tower(
+        self,
+        start_weapon_id: str = DEFAULT_WEAPON_ID,
+        start_rarity: str = "white",
+        keep_jades: bool = True,
+    ) -> None:
         self.slots = [WeaponItem(start_weapon_id or DEFAULT_WEAPON_ID, start_rarity or "white"), None]
         self.active_slot = 0
         self.bag = []
         self.heal_pills = 2
         self.grapple_spools = 3
+        if not keep_jades:
+            self.equipped_jades = []
+            self.spare_jades = []
+
+    @property
+    def all_jades(self) -> List[str]:
+        return list(self.equipped_jades) + list(self.spare_jades)
+
+    def add_jade(self, jade_id: str) -> str:
+        """Store a newly obtained Souljade into an equipped slot (max 6) or spare bag."""
+        if not jade_id or jade_id in self.equipped_jades or jade_id in self.spare_jades:
+            return "dup"
+        if len(self.equipped_jades) < MAX_EQUIPPED_SOULJADES:
+            self.equipped_jades.append(jade_id)
+            return "equipped"
+        self.spare_jades.append(jade_id)
+        return "spare"
+
+    def equip_jade(self, jade_id: str, replace_idx: Optional[int] = None) -> bool:
+        """Equip a Souljade from the spare bag (max 6 equipped at a time)."""
+        if jade_id not in self.spare_jades:
+            return False
+        if len(self.equipped_jades) < MAX_EQUIPPED_SOULJADES:
+            self.spare_jades.remove(jade_id)
+            self.equipped_jades.append(jade_id)
+            return True
+        if replace_idx is not None and 0 <= replace_idx < len(self.equipped_jades):
+            displaced = self.equipped_jades[replace_idx]
+            self.equipped_jades[replace_idx] = jade_id
+            self.spare_jades.remove(jade_id)
+            self.spare_jades.append(displaced)
+            return True
+        return False
+
+    def unequip_jade(self, jade_id: str) -> bool:
+        """Move an equipped Souljade back into the spare bag."""
+        if jade_id not in self.equipped_jades:
+            return False
+        self.equipped_jades.remove(jade_id)
+        if jade_id not in self.spare_jades:
+            self.spare_jades.append(jade_id)
+        return True
+
+    def sync_jades_from_owned(self, owned_jades: Sequence[str]) -> None:
+        """Backward-compatible migration ensuring every owned jade sits in loadout or spare bag."""
+        for jid in owned_jades:
+            self.add_jade(jid)
+
+    def to_dict(self) -> Dict[str, object]:
+        return {
+            "slots": [
+                {"weapon_id": s.weapon_id, "rarity": s.rarity} if s is not None else None
+                for s in self.slots
+            ],
+            "active_slot": self.active_slot,
+            "bag": [{"weapon_id": w.weapon_id, "rarity": w.rarity} for w in self.bag],
+            "heal_pills": self.heal_pills,
+            "grapple_spools": self.grapple_spools,
+            "equipped_jades": list(self.equipped_jades[:MAX_EQUIPPED_SOULJADES]),
+            "spare_jades": list(self.spare_jades),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, object]) -> "PlayerInventory":
+        inv = cls()
+        if not isinstance(data, dict):
+            return inv
+        raw_slots = data.get("slots")
+        if isinstance(raw_slots, list) and len(raw_slots) >= 2:
+            slots: List[Optional[WeaponItem]] = []
+            for entry in raw_slots[:2]:
+                if isinstance(entry, dict) and entry.get("weapon_id"):
+                    slots.append(WeaponItem(str(entry["weapon_id"]), str(entry.get("rarity", "white"))))
+                else:
+                    slots.append(None)
+            inv.slots = slots
+        inv.active_slot = 0 if int(data.get("active_slot", 0) or 0) == 0 else 1
+        if inv.slots[inv.active_slot] is None and inv.slots[1 - inv.active_slot] is not None:
+            inv.active_slot = 1 - inv.active_slot
+        raw_bag = data.get("bag")
+        if isinstance(raw_bag, list):
+            inv.bag = [
+                WeaponItem(str(e["weapon_id"]), str(e.get("rarity", "white")))
+                for e in raw_bag[:MAX_BAG_WEAPONS]
+                if isinstance(e, dict) and e.get("weapon_id")
+            ]
+        inv.heal_pills = max(0, int(data.get("heal_pills", 2) or 0))
+        inv.grapple_spools = max(0, int(data.get("grapple_spools", 3) or 0))
+        raw_eq = data.get("equipped_jades")
+        if isinstance(raw_eq, list):
+            inv.equipped_jades = [str(j) for j in raw_eq[:MAX_EQUIPPED_SOULJADES] if j]
+        raw_sp = data.get("spare_jades")
+        if isinstance(raw_sp, list):
+            inv.spare_jades = [str(j) for j in raw_sp if j and str(j) not in inv.equipped_jades]
+        return inv
 
     @property
     def active_weapon(self) -> Optional[WeaponItem]:

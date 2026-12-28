@@ -173,12 +173,12 @@ def test_infinite_tower_eight_themes_persistent_hp_backpack_and_silent_trainer(t
     app._arena = app.engine.get_snapshot()
     app.step_frame(events=[])
 
-    # Must NOT popup modal or auto-heal; stays IN_GAME in peaceful loot_phase with ground drops!
+    # Must NOT popup modal or auto-heal; stays IN_GAME in peaceful loot_phase with glowing 魂冢 loot_box!
     assert app.screen_state == ScreenState.IN_GAME
     assert app._tower_cleared_awaiting_exit is True
     assert app.engine.loot_phase is True
     assert math.isclose(app.engine.fighters[0].hp, 412.0, abs_tol=1.0)
-    assert len(app._arena.ground_drops) >= 3
+    assert len(app._arena.ground_drops) == 1 and app._arena.ground_drops[0].kind == "loot_box"
 
     # Open [Tab] Backpack overlay cleanly
     app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_TAB, scancode=pygame.KSCAN_TAB)])
@@ -194,10 +194,10 @@ def test_infinite_tower_eight_themes_persistent_hp_backpack_and_silent_trainer(t
     app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, scancode=pygame.KSCAN_2)])
     assert app.engine.fighters[0].weapon_id == "spear" and app.engine.fighters[0].weapon_rarity == "purple"
 
-    # Walk to exit portal and press [E] -> ascends to Tower Floor 2 WITH EXACT 412 HP persisted!
+    # Walk to exit portal and press [E] -> auto-claims loot_box (+220 medkit, NOT full auto-heal!) & ascends to F2
     portal = FLOOR_LAYOUTS[app.engine.fighters[0].floor].portals[0]
     app.engine.fighters[0].x, app.engine.fighters[0].y = portal.x, portal.y
     app.engine.fighters[0].floor_cd = 0
     app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_e, scancode=pygame.KSCAN_E)])
     assert app.tower_floor == 2
-    assert math.isclose(app.engine.fighters[0].hp, 412.0, abs_tol=2.0), "Tower MUST persist HP across floors!"
+    assert math.isclose(app.engine.fighters[0].hp, 632.0, abs_tol=3.0), "Tower persists HP + medkit, NOT full auto-heal!"

@@ -41,6 +41,7 @@ from blade_mind.core.config import (
     CHARGE_TIER1_TICKS,
     CHARGE_TIER2_TICKS,
     COLOR_PALETTE,
+    DISARM_DURATION_TICKS,
     EXECUTION_SPEC,
     GRAPPLE_COOLDOWN_TICKS,
     GRAPPLE_MAX_CHARGES,
@@ -86,6 +87,7 @@ from blade_mind.core.world_map import (
     get_floor_layout,
     get_floor_world_rect,
 )
+from blade_mind.engine.showdown import SOULJADE_BY_ID
 
 C = COLOR_PALETTE
 Color = Tuple[int, int, int]
@@ -1250,7 +1252,7 @@ class InkRenderer:
 
         self._draw_decals(cx, cy)
         self._draw_props(self.world, cx, cy)
-        self._draw_floor_portals(self.world, floor_layout, arena, cx, cy)
+        self._draw_floor_portals(self.world, floor_layout, arena, cx, cy, tower_mode=telemetry.tower_mode)
         self._draw_soul_blooms(self.world, arena, cur_floor, cx, cy)
         self._draw_blade_shrines(self.world, arena, cur_floor, cx, cy)
         self._draw_ground_drops(self.world, arena, cur_floor, cx, cy)
@@ -1319,6 +1321,16 @@ class InkRenderer:
             col, a = self.flash
             self._flash_surf.fill((*col, int(a)))
             out.blit(self._flash_surf, (0, 0))
+        if arena.fighters[0].state == FighterState.DISARMED and not arena.match_over:
+            # Pulsing crimson border vignette so player unmistakably feels parry disarm stagger!
+            pulse_a = int(115 + 75 * math.sin(self.frame * 0.35))
+            pygame.draw.rect(out, (228, 36, 52, pulse_a), (0, 0, WINDOW_WIDTH, WINDOW_HEIGHT), 10)
+            warn_w = 276
+            wb = pygame.Rect((view_w - warn_w) // 2, WINDOW_HEIGHT - 122, warn_w, 34)
+            pygame.draw.rect(out, (68, 16, 20, 232), wb, border_radius=5)
+            pygame.draw.rect(out, C["red_parry"], wb, 2, border_radius=5)
+            rem_s = max(0.0, arena.fighters[0].disarm_ticks / TICK_RATE)
+            self.text(out, f"被振刀缴械 · 僵直 {rem_s:.1f}s!", 15, (255, 214, 204), wb.center, "center", "brush", True)
 
         self._draw_arena_hud(out, arena, telemetry, view_w)
         self.dojo_buttons = []
@@ -1350,7 +1362,7 @@ class InkRenderer:
             col = (244, 134, 62, int(135 * flick))
             pygame.draw.circle(self.over, col, (int(e[0]), int(e[1])), max(1, int(e[4])))
 
-    def _draw_floor_portals(self, surf: pygame.Surface, layout: FloorLayout, arena: ArenaSnapshot, cx: float, cy: float) -> None:
+    def _draw_floor_portals(self, surf: pygame.Surface, layout: FloorLayout, arena: ArenaSnapshot, cx: float, cy: float, tower_mode: bool = False) -> None:
         if not arena.multi_floor_enabled:
             return
         opp_floor = arena.fighters[1].floor
@@ -1372,7 +1384,7 @@ class InkRenderer:
                 # Center padlock emblem
                 pygame.draw.rect(self.under, (218, 168, 96, 245), (int(sx - 6), int(sy - 2), 12, 10), border_radius=2)
                 pygame.draw.arc(self.under, (218, 168, 96, 245), (int(sx - 5), int(sy - 9), 10, 10), 0, math.pi, 2)
-                tag = f"未解锁 · 第 {p.target_floor + 1} 关开启"
+                tag = "击破本层首领后开启" if tower_mode else f"未解锁 · 第 {p.target_floor + 1} 关开启"
                 tw = get_font(11, "ui", True).size(tag)[0] + 14
                 pill_y = sy + rad + 16 if sy < 190 else sy - rad - 14
                 pr = pygame.Rect(int(sx - tw // 2), int(pill_y - 10), tw, 20)
@@ -1489,9 +1501,26 @@ class InkRenderer:
 
         if f.state in (FighterState.DISARMED, FighterState.AEGIS_BROKEN):
             pulse = (self.frame // 8) % 2 == 0
-            msg = "[左键] 破罡处决!" if f.state == FighterState.AEGIS_BROKEN else "[左键] 振刀处决!"
-            col = C["red_parry"] if pulse else C["awaken_flame"]
-            self.text_outlined(surf, msg, 16, col, C["obsidian"], (f.x, f.y - 56), "center", "brush")
+            if f.state == FighterState.DISARMED:
+                rem_s = max(0.0, f.disarm_ticks / TICK_RATE)
+                frac = clamp(f.disarm_ticks / max(1, DISARM_DURATION_TICKS))
+                msg = f"缴械僵直 {rem_s:.1f}s" if idx == 0 else f"[左键] 振刀处决! {rem_s:.1f}s"
+                col = C["red_parry"] if pulse else C["awaken_flame"]
+                self.text_outlined(surf, msg, 16, col, C["obsidian"], (f.x, f.y - 72), "center", "brush")
+                bar_r = pygame.Rect(int(f.x - 38), int(f.y + 34), 76, 8)
+                pygame.draw.rect(surf, (24, 12, 14, 228), bar_r, border_radius=3)
+                pygame.draw.rect(surf, (238, 42, 58), (bar_r.x + 1, bar_r.y + 1, int((bar_r.w - 2) * frac), bar_r.h - 2), border_radius=2)
+                pygame.draw.rect(surf, (255, 214, 198), bar_r, 1, border_radius=3)
+            else:
+                msg = "[左键] 破罡处决!"
+                col = C["red_parry"] if pulse else C["awaken_flame"]
+                self.text_outlined(surf, msg, 16, col, C["obsidian"], (f.x, f.y - 56), "center", "brush")
+
+        if f.post_grapple_blue_ticks > 0 and f.state != FighterState.DISARMED:
+            # 飞索绝影 electric-cyan guaranteed blue focus aura!
+            rad_fg = 34 + int(3 * math.sin(self.frame * 0.25))
+            pygame.draw.circle(surf, (76, 214, 255, 200), (int(f.x), int(f.y)), rad_fg, 2)
+            self.text_outlined(surf, "飞索必蓝!", 12, (148, 236, 255), C["obsidian"], (f.x, f.y - 44), "center", "ui", True)
 
         if f.state == FighterState.HEALING:
             rad = 34
@@ -1583,6 +1612,9 @@ class InkRenderer:
             ax, ay = self._fpos(arena, actor)
             self._splat(x, y, math.atan2(y - ay, x - ax), 12, C["white_blade"])
             self._sparks(x, y, 8, [C["white_blade"], (255, 224, 178)], (2.5, 7.0), (8, 16))
+            if "lianhuan" in ev.detail:
+                self._sparks(ax, ay, 8, [C["dodge_gold"], (255, 244, 180)], (2.0, 6.0), (10, 18))
+                self._call("连环+10精", ax, ay - 52, C["dodge_gold"], 19, C["obsidian"], 34)
             self.shake = max(self.shake, 2.8)
         elif et == EventType.CLASH:
             x, y = self._evpos(ev, arena)
@@ -1606,18 +1638,31 @@ class InkRenderer:
         elif et == EventType.BLUE_RELEASE:
             x, y = self._fpos(arena, actor)
             self._ring(x, y, 20, 96, 14, C["blue_focus"], 5)
+            if "shihun" in ev.detail:
+                self._ring(x, y, 16, 118, 18, (112, 168, 255), 6)
+                self._call("噬魂斩!", x, y - 62, (156, 212, 255), 34, (14, 24, 48), 46)
+            elif "feisuo" in ev.detail:
+                self._call("飞索必蓝!", x, y - 60, (148, 236, 255), 28, C["obsidian"], 42)
         elif et == EventType.BLUE_HIT:
             x, y = self._evpos(ev, arena, True)
             ax, ay = self._fpos(arena, actor)
             a = math.atan2(y - ay, x - ax)
-            self._splat(x, y, a, 22, C["blue_focus"], (3, 10))
-            self._splat(x, y, a, 10, (12, 14, 20), (2, 8))
-            self._call("重斩!", x, y - 38, C["blue_focus"], 52, C["obsidian"])
+            if ev.detail == "shihun_wave":
+                self._splat(x, y, a, 18, (112, 168, 255), (3, 11))
+                self._sparks(x, y, 22, [(138, 198, 255), (228, 246, 255)], (3, 10))
+                self._call("噬魂刀气!", x, y - 48, (156, 218, 255), 40, (12, 20, 44), 56)
+            else:
+                self._splat(x, y, a, 22, C["blue_focus"], (3, 10))
+                self._splat(x, y, a, 10, (12, 14, 20), (2, 8))
+                self._call("重斩!", x, y - 38, C["blue_focus"], 52, C["obsidian"])
             self.shake = max(self.shake, 7.5)
         elif et == EventType.BLUE_ARMOR_ABSORB:
             x, y = self._evpos(ev, arena, True)
             self._sparks(x, y, 14, [C["blue_focus"], (190, 222, 255)], (2, 7.5))
-            self._call("霸体", x, y - 44, C["blue_focus"], 26, life=36)
+            if ev.detail == "jingang":
+                self._call("金刚减伤!", x, y - 46, C["heal_jade"], 26, C["obsidian"], 42)
+            else:
+                self._call("霸体", x, y - 44, C["blue_focus"], 26, life=36)
         elif et == EventType.PARRY_START:
             x, y = self._fpos(arena, actor)
             self._ring(x, y, 30, 56, 10, C["red_parry"], 3)
@@ -1628,6 +1673,10 @@ class InkRenderer:
             self._sparks(x, y, 40, [C["red_parry"], C["blue_tier2"], (255, 255, 255)], (4, 14))
             self._splat(x, y, self._rng.uniform(0, TAU), 20, C["red_parry"], (2, 9), spread=math.pi)
             self._call("振刀!", x, y - 44, C["red_parry"], 66, C["obsidian"], 76)
+            if "jinshi:" in ev.detail:
+                ax, ay = self._fpos(arena, actor)
+                self._ring(ax, ay, 12, 92, 22, C["blue_tier2"], 5, 36)
+                self._call(f"金石振 {ev.detail.split(':')[1]}!", ax, ay - 78, C["blue_tier2"], 30, C["obsidian"], 62)
             self.shake = max(self.shake, 12.5)
             self.flash = (C["red_parry"], 90.0)
             self.focus = (x, y, C["red_parry"])
@@ -2730,6 +2779,14 @@ class InkRenderer:
                 pygame.draw.circle(surf, (255, 148, 32, 245), (int(sx), int(sy)), int(p.radius + 4))
                 pygame.draw.circle(surf, (255, 238, 138, 255), (int(sx + ux * 4), int(sy + uy * 4)), int(p.radius * 0.62))
                 pygame.draw.circle(surf, (255, 255, 248, 255), (int(sx + ux * 6), int(sy + uy * 6)), max(5, int(p.radius * 0.34)))
+            elif p.kind == "blade_wave":
+                # 噬魂斩 indigo crescent sword-qi projectile!
+                pts_outer = arc_pts(sx - ux * 16, sy - uy * 16, p.radius + 20, ang - 1.25, ang + 1.25, 18)
+                pts_mid = arc_pts(sx - ux * 14, sy - uy * 14, p.radius + 17, ang - 1.05, ang + 1.05, 16)
+                pts_core = arc_pts(sx - ux * 12, sy - uy * 12, p.radius + 21, ang - 0.85, ang + 0.85, 14)
+                pygame.draw.lines(surf, (46, 86, 188, 165), False, pts_outer, 18)
+                pygame.draw.lines(surf, (92, 182, 255, 245), False, pts_mid, 9)
+                pygame.draw.lines(surf, (238, 250, 255, 255), False, pts_core, 3)
             else:
                 # 宁红夜「昆仑诀」crimson-violet crescent palm seal wave
                 pts = arc_pts(sx - ux * 10, sy - uy * 10, p.radius + 12, ang - 1.15, ang + 1.15, 16)
@@ -2858,6 +2915,22 @@ class InkRenderer:
                 pygame.draw.circle(surf, C["grapple_cyan"], (sx, sy), 11, 3)
                 pygame.draw.circle(surf, (220, 255, 252), (sx, sy), 4)
                 self.text_outlined(surf, d.label, 11, C["grapple_cyan"], C["obsidian"], (sx, sy + 22), "center", "ui")
+            elif d.kind == "loot_box":
+                # Boss Death Tomb / Reliquary (首领魂冢 · [E] 舔包)!
+                bob = int(3 * math.sin(self.frame * 0.1))
+                beam_h = 48 + int(8 * pulse)
+                pygame.draw.polygon(
+                    self.under, (255, 204, 88, int(38 + 26 * pulse)),
+                    [(sx - 18, sy), (sx + 18, sy), (sx + 10, sy - beam_h), (sx - 10, sy - beam_h)],
+                )
+                pygame.draw.circle(self.under, (242, 178, 62, int(68 + 44 * pulse)), (sx, sy), int(30 + 6 * pulse))
+                pygame.draw.circle(self.under, (255, 224, 128, 240), (sx, sy), 26, 2)
+                chest = pygame.Rect(sx - 16, sy - 11 + bob, 32, 22)
+                pygame.draw.rect(surf, (58, 30, 24), chest, border_radius=4)
+                pygame.draw.rect(surf, (248, 202, 92), chest, 2, border_radius=4)
+                pygame.draw.line(surf, (255, 228, 148), (chest.x + 2, chest.y + 9), (chest.right - 2, chest.y + 9), 2)
+                pygame.draw.circle(surf, (255, 86, 68), (chest.centerx, chest.y + 9), 4)
+                self.text_outlined(surf, d.label, 12, (255, 226, 128), C["obsidian"], (sx, sy + 28), "center", "brush", True)
             else:
                 pygame.draw.rect(surf, C["bloom_jade"], (sx - 10, sy - 10, 20, 20), border_radius=4)
                 pygame.draw.line(surf, (255, 255, 255), (sx - 5, sy), (sx + 5, sy), 2)
@@ -3044,6 +3117,24 @@ class InkRenderer:
                     pygame.draw.rect(out, (96, 26, 24), warn_r, border_radius=3)
                     pygame.draw.rect(out, C["red_parry"], warn_r, 1, border_radius=3)
                     self.text(out, f"等级压制 -{tel.level_suppression_gap}级", 11, (255, 212, 198), warn_r.center, "center", "ui", True)
+            # 6 compact equipped Souljade gem sockets under P1 HUD!
+            if left and (tel.game_mode == GameMode.SHOWDOWN_PVE or tel.equipped_jade_ids):
+                jy = 148 if (tel.game_mode == GameMode.SHOWDOWN_PVE and tel.level_suppression_gap <= 0) else (172 if tel.level_suppression_gap > 0 else 118)
+                rarity_col = {"金": C["blue_tier2"], "靛": C["blue_focus"], "青": C["heal_jade"], "赤": C["red_parry"]}
+                for ji in range(6):
+                    jx = plate_x + ji * 26
+                    jr = pygame.Rect(jx, jy, 22, 22)
+                    if ji < len(tel.equipped_jade_ids):
+                        jspec = SOULJADE_BY_ID.get(tel.equipped_jade_ids[ji])
+                        jcol = rarity_col.get(jspec.rarity, C["ochre_gold"]) if jspec else C["ochre_gold"]
+                        pygame.draw.rect(out, (26, 28, 38), jr, border_radius=4)
+                        pygame.draw.rect(out, jcol, jr, 2, border_radius=4)
+                        ch = jspec.name[0] if jspec else "玉"
+                        self.text(out, ch, 11, jcol, jr.center, "center", "brush", True)
+                    else:
+                        pygame.draw.rect(out, (16, 18, 24), jr, border_radius=4)
+                        pygame.draw.rect(out, (62, 66, 78), jr, 1, border_radius=4)
+                self.text(out, f"魂玉 {len(tel.equipped_jade_ids)}/6", 10, C["ink_mid"], (plate_x + 162, jy + 11), "midleft", "ui")
 
             if f.max_aegis > 0.0:
                 af = f.aegis / max(1.0, f.max_aegis)
@@ -3113,22 +3204,39 @@ class InkRenderer:
         self.text_outlined(out, hdr_sub, 12, C["ink_dark"], C["obsidian"], (cx, 64), "center", "ui", True)
 
         p1_fl, p2_fl = arena.fighters[0].floor, arena.fighters[1].floor
-        fw, fgap = (34, 2) if NUM_FLOORS >= 8 else (42, 3)
-        fx0 = cx - (NUM_FLOORS * fw + (NUM_FLOORS - 1) * fgap) // 2
-        for fid in range(NUM_FLOORS):
-            fr = pygame.Rect(fx0 + fid * (fw + fgap), 77, fw, 20)
-            is_p1 = fid == p1_fl
-            locked = fid > arena.max_unlocked_floor
-            if locked:
-                pygame.draw.rect(out, (20, 18, 22), fr, border_radius=3)
-                pygame.draw.rect(out, (86, 68, 56), fr, 1, border_radius=3)
-                self.text(out, f"{fid}锁", 10, (148, 120, 92), fr.center, "center", "ui", False)
-            else:
-                pygame.draw.rect(out, C["vermilion"] if is_p1 else (20, 22, 30), fr, border_radius=3)
-                pygame.draw.rect(out, (238, 178, 134) if is_p1 else (76, 80, 94), fr, 1, border_radius=3)
-                self.text(out, FLOOR_LAYOUTS[fid].short_tag, 11, (252, 246, 236) if is_p1 else C["ink_mid"], fr.center, "center", "ui", is_p1)
-                if fid == p2_fl:
-                    pygame.draw.circle(out, C["blue_tier2"] if is_p1 else C["red_parry"], (fr.right - 5, fr.y + 5), 3)
+        if tel.tower_mode:
+            prev_txt = "底层" if tel.tower_floor <= 1 else f"← F{tel.tower_floor - 1}"
+            theme_name = FLOOR_LAYOUTS[p1_fl].short_tag
+            crumb = f"{prev_txt}  |  第 {tel.tower_floor} 层 / ∞ ({theme_name})  |  F{tel.tower_floor + 1} →"
+            cw_bar = max(258, get_font(11, "ui", True).size(crumb)[0] + 24)
+            bar_r = pygame.Rect(cx - cw_bar // 2, 77, cw_bar, 21)
+            pygame.draw.rect(out, (20, 22, 32, 232), bar_r, border_radius=4)
+            pygame.draw.rect(out, C["ochre_gold"], bar_r, 1, border_radius=4)
+            self.text(out, crumb, 11, C["blue_tier2"], bar_r.center, "center", "ui", True)
+            if tel.tower_affix_label:
+                af_txt = f"词缀: {tel.tower_affix_label}"
+                aw = get_font(10, "ui", True).size(af_txt)[0] + 16
+                ar = pygame.Rect(cx - aw // 2, 100, aw, 18)
+                pygame.draw.rect(out, (66, 24, 24, 224), ar, border_radius=3)
+                pygame.draw.rect(out, C["vermilion"], ar, 1, border_radius=3)
+                self.text(out, af_txt, 10, (255, 214, 198), ar.center, "center", "ui", True)
+        else:
+            fw, fgap = (34, 2) if NUM_FLOORS >= 8 else (42, 3)
+            fx0 = cx - (NUM_FLOORS * fw + (NUM_FLOORS - 1) * fgap) // 2
+            for fid in range(NUM_FLOORS):
+                fr = pygame.Rect(fx0 + fid * (fw + fgap), 77, fw, 20)
+                is_p1 = fid == p1_fl
+                locked = fid > arena.max_unlocked_floor
+                if locked:
+                    pygame.draw.rect(out, (20, 18, 22), fr, border_radius=3)
+                    pygame.draw.rect(out, (86, 68, 56), fr, 1, border_radius=3)
+                    self.text(out, f"{fid}锁", 10, (148, 120, 92), fr.center, "center", "ui", False)
+                else:
+                    pygame.draw.rect(out, C["vermilion"] if is_p1 else (20, 22, 30), fr, border_radius=3)
+                    pygame.draw.rect(out, (238, 178, 134) if is_p1 else (76, 80, 94), fr, 1, border_radius=3)
+                    self.text(out, FLOOR_LAYOUTS[fid].short_tag, 11, (252, 246, 236) if is_p1 else C["ink_mid"], fr.center, "center", "ui", is_p1)
+                    if fid == p2_fl:
+                        pygame.draw.circle(out, C["blue_tier2"] if is_p1 else C["red_parry"], (fr.right - 5, fr.y + 5), 3)
         if p1_fl != p2_fl:
             foe_fl_name = FLOOR_LAYOUTS[p2_fl].short_tag
             f_tip = f"首领在【{foe_fl_name}】层"
@@ -3400,8 +3508,13 @@ class InkRenderer:
 
         is_showdown = tel.game_mode == GameMode.SHOWDOWN_PVE
         is_dojo = tel.game_mode == GameMode.DOJO_TUTORIAL
-        is_campaign_clear = is_showdown and winner == 0 and tel.showdown_stage >= tel.showdown_total_stages
-        if is_showdown:
+        is_campaign_clear = is_showdown and not tel.tower_mode and winner == 0 and tel.showdown_stage >= tel.showdown_total_stages
+        if tel.tower_mode:
+            top_sub = f"无尽征神塔 · 第 {tel.tower_floor} 层 / ∞"
+            headline = f"止步第 {tel.tower_floor} 层" if winner != 0 else f"已破第 {tel.tower_floor} 层!"
+            pill_txt = f"首领 · {tel.showdown_boss_name}"
+            restart_lbl = f"[R] 再战第 {tel.tower_floor} 层" if winner != 0 else f"进入第 {tel.tower_floor + 1} 层"
+        elif is_showdown:
             top_sub = "征神终章" if is_campaign_clear else f"征神第 {tel.showdown_stage}/{tel.showdown_total_stages} 关"
             headline = "登顶落日武阁 · 通关!" if is_campaign_clear else ("折戟落日武阁" if winner != 0 else wname)
             pill_txt = f"全破 {tel.showdown_total_stages}/{tel.showdown_total_stages} 关" if is_campaign_clear else f"首领 · {tel.showdown_boss_name}"
