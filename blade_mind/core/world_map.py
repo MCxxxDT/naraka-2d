@@ -85,7 +85,7 @@ class FloorLayout:
 FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
     0: FloorLayout(
         floor_id=0,
-        name_cn="零层 · 竹林庭院",
+        name_cn="竹林庭院",
         short_tag="庭院",
         shape="circle",
         bounds=(ARENA_CENTER[0], ARENA_CENTER[1], ARENA_RADIUS, ARENA_RADIUS),
@@ -107,7 +107,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
         portals=(
             FloorPortal(
                 portal_id="gate_0_to_1",
-                label="落日阁大门 → 1F",
+                label="落日阁大门 ↑",
                 x=480.0,
                 y=-126.0,
                 radius=40.0,
@@ -126,8 +126,8 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
     ),
     1: FloorLayout(
         floor_id=1,
-        name_cn="一层 · 阁楼正厅",
-        short_tag="一层",
+        name_cn="阁楼正厅",
+        short_tag="正厅",
         shape="rect",
         bounds=(-60.0, -40.0, 1080.0, 800.0),
         pillars=(
@@ -145,7 +145,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
         portals=(
             FloorPortal(
                 portal_id="door_1_to_0",
-                label="正门 → 庭院",
+                label="正门 ↓",
                 x=480.0,
                 y=720.0,
                 radius=38.0,
@@ -156,7 +156,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
             ),
             FloorPortal(
                 portal_id="stairs_1_to_2",
-                label="东旋梯 ↑ 2F",
+                label="东旋梯 ↑",
                 x=955.0,
                 y=40.0,
                 radius=38.0,
@@ -175,8 +175,8 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
     ),
     2: FloorLayout(
         floor_id=2,
-        name_cn="二层 · 雕花雅阁",
-        short_tag="二层",
+        name_cn="雕花雅阁",
+        short_tag="雅阁",
         shape="rect",
         bounds=(-20.0, -10.0, 1000.0, 740.0),
         pillars=(
@@ -192,7 +192,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
         portals=(
             FloorPortal(
                 portal_id="stairs_2_to_1",
-                label="东旋梯 ↓ 1F",
+                label="东旋梯 ↓",
                 x=915.0,
                 y=52.0,
                 radius=36.0,
@@ -203,7 +203,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
             ),
             FloorPortal(
                 portal_id="stairs_2_to_3",
-                label="西云梯 ↑ 3F",
+                label="西云梯 ↑",
                 x=45.0,
                 y=52.0,
                 radius=36.0,
@@ -222,7 +222,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
     ),
     3: FloorLayout(
         floor_id=3,
-        name_cn="三层 · 观澜回廊",
+        name_cn="观澜回廊",
         short_tag="回廊",
         shape="rect",
         bounds=(-90.0, 70.0, 1140.0, 580.0),
@@ -242,7 +242,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
         portals=(
             FloorPortal(
                 portal_id="stairs_3_to_2",
-                label="西云梯 ↓ 2F",
+                label="西云梯 ↓",
                 x=-26.0,
                 y=140.0,
                 radius=36.0,
@@ -253,7 +253,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
             ),
             FloorPortal(
                 portal_id="bridge_3_to_4",
-                label="东虹桥 ↑ 4F",
+                label="东虹桥 ↑",
                 x=985.0,
                 y=575.0,
                 radius=36.0,
@@ -272,7 +272,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
     ),
     4: FloorLayout(
         floor_id=4,
-        name_cn="四层 · 陨星演武场",
+        name_cn="陨星演武场",
         short_tag="演武",
         shape="rect",
         bounds=(-30.0, -50.0, 1020.0, 820.0),
@@ -290,7 +290,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
         portals=(
             FloorPortal(
                 portal_id="bridge_4_to_3",
-                label="西虹桥 ↓ 3F",
+                label="西虹桥 ↓",
                 x=35.0,
                 y=705.0,
                 radius=36.0,
@@ -301,7 +301,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
             ),
             FloorPortal(
                 portal_id="ladder_4_to_5",
-                label="北云梯 ↑ 5F",
+                label="北云梯 ↑",
                 x=480.0,
                 y=12.0,
                 radius=38.0,
@@ -320,7 +320,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
     ),
     5: FloorLayout(
         floor_id=5,
-        name_cn="五层 · 飞檐天台",
+        name_cn="飞檐天台",
         short_tag="天台",
         shape="rect",
         bounds=(20.0, 0.0, 920.0, 720.0),
@@ -333,7 +333,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
         portals=(
             FloorPortal(
                 portal_id="ladder_5_to_4",
-                label="西云梯 ↓ 4F",
+                label="西云梯 ↓",
                 x=84.0,
                 y=64.0,
                 radius=36.0,
@@ -344,7 +344,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
             ),
             FloorPortal(
                 portal_id="bridge_5_to_6",
-                label="寒渊栈道 ↑ 6F",
+                label="寒渊栈道 ↑",
                 x=890.0,
                 y=360.0,
                 radius=36.0,
@@ -363,7 +363,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
     ),
     6: FloorLayout(
         floor_id=6,
-        name_cn="六层 · 霜渊古台",
+        name_cn="霜渊古台",
         short_tag="霜渊",
         shape="rect",
         bounds=(-50.0, -20.0, 1060.0, 760.0),
@@ -384,7 +384,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
         portals=(
             FloorPortal(
                 portal_id="bridge_6_to_5",
-                label="寒渊栈道 ↓ 5F",
+                label="寒渊栈道 ↓",
                 x=30.0,
                 y=360.0,
                 radius=36.0,
@@ -395,7 +395,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
             ),
             FloorPortal(
                 portal_id="gate_6_to_7",
-                label="赤火熔门 ↑ 7F",
+                label="赤火熔门 ↑",
                 x=930.0,
                 y=360.0,
                 radius=36.0,
@@ -414,7 +414,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
     ),
     7: FloorLayout(
         floor_id=7,
-        name_cn="七层 · 赤炎熔炉",
+        name_cn="赤炎熔炉",
         short_tag="熔炉",
         shape="rect",
         bounds=(-40.0, -30.0, 1040.0, 780.0),
@@ -434,7 +434,7 @@ FLOOR_LAYOUTS: Dict[int, FloorLayout] = {
         portals=(
             FloorPortal(
                 portal_id="gate_7_to_6",
-                label="赤火熔门 ↓ 6F",
+                label="赤火熔门 ↓",
                 x=30.0,
                 y=360.0,
                 radius=36.0,

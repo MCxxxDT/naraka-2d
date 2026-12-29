@@ -3403,7 +3403,8 @@ class InkRenderer:
         mx0 = view_w - MINIMAP_W - 14
         my0 = WINDOW_HEIGHT - MINIMAP_H - 12
         out.blit(mm, (mx0, my0))
-        self.text_outlined(out, layout.name_cn, 11, C["ink_dark"], C["obsidian"], (mx0 + MINIMAP_W // 2, my0 - 9), "center", "ui", True)
+        mm_title = f"第 {telemetry.tower_floor} 层 · {layout.name_cn}" if telemetry.tower_mode else layout.name_cn
+        self.text_outlined(out, mm_title, 11, C["ink_dark"], C["obsidian"], (mx0 + MINIMAP_W // 2, my0 - 9), "center", "ui", True)
 
     # ----------------------------------------------------------- Top HUD (spacious fullscreen!)
     def _hbar(self, surf, rect, frac, fill, back=None, border=None, trail=None, trail_color=(242, 224, 196)) -> None:

@@ -158,3 +158,13 @@ def test_floating_damage_numbers_spawn_on_all_hits_and_burn_dot_has_no_blast() -
     # burn_dot must not add an extra blast ring! (Only EXECUTION_HIT adds 1 ring)
     assert len(rend.rings) - rings_before == 1
     pygame.quit()
+
+
+def test_no_legacy_floor_numbers_in_biome_names_or_portals() -> None:
+    banned = ("零层", "一层", "二层", "三层", "四层", "五层", "六层", "七层", "1F", "2F", "3F", "4F", "5F", "6F", "7F")
+    for fl in FLOOR_LAYOUTS.values():
+        for tok in banned:
+            assert tok not in fl.name_cn, f"Stale floor label {tok} in {fl.name_cn}"
+            assert tok not in fl.short_tag, f"Stale floor tag {tok} in {fl.short_tag}"
+            for p in fl.portals:
+                assert tok not in p.label, f"Stale portal label {tok} in {p.label}"
