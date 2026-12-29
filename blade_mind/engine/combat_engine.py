@@ -852,7 +852,9 @@ class CombatEngine:
             if f.burn_ticks > 0:
                 f.burn_ticks -= 1
                 if f.burn_ticks % 30 == 0 and f.hp > 1.0 and f.state != FighterState.KO:
-                    f.apply_damage(min(12.0, f.hp - 1.0))
+                    burned = min(12.0, f.hp - 1.0)
+                    f.apply_damage(burned)
+                    self._record_event(events, EventType.FIREBALL_HIT, 1 - i, target_id=i, value=burned, x=f.x, y=f.y, detail="burn_dot")
             if f.stamina_regen_pause_ticks > 0:
                 f.stamina_regen_pause_ticks -= 1
             elif f.state not in (
@@ -1391,13 +1393,13 @@ class CombatEngine:
             if c == CombatAction.DODGE and f.stamina >= f.dodge_cost - 1e-4:
                 self._enter_dodge(f, opp, cmd, events, is_charge_cancel=False)
                 return
-            if c == CombatAction.PARRY and f.stamina >= PARRY_STAMINA_COST - 1e-4:
+            if c == CombatAction.PARRY and (not self.is_in_water(f.fighter_id)) and f.stamina >= PARRY_STAMINA_COST - 1e-4:
                 self._enter_parry(f, opp, cmd, events)
                 return
             if c == CombatAction.WHITE_ATTACK:
                 self._enter_attack(f, opp, cmd, FighterState.WHITE_1, ws.white_1, 1, events)
                 return
-            if c == CombatAction.HOLD_CHARGE:
+            if c == CombatAction.HOLD_CHARGE and not self.is_in_water(f.fighter_id):
                 self._enter_charging(f, opp, cmd, events)
                 return
             f.heal_ticks += 1
@@ -1538,7 +1540,7 @@ class CombatEngine:
                     else:
                         self._enter_attack(f, opp, cmd, FighterState.WHITE_3, ws.white_3, 3, events)
                     return
-                if cmd.combat == CombatAction.HOLD_CHARGE:
+                if cmd.combat == CombatAction.HOLD_CHARGE and not self.is_in_water(f.fighter_id):
                     self._enter_charging(f, opp, cmd, events)
                     return
                 if cmd.combat == CombatAction.DODGE:
@@ -1552,6 +1554,14 @@ class CombatEngine:
             return
 
         if st == FighterState.CHARGING:
+            if self.is_in_water(f.fighter_id):
+                # Entering deep water cancels active charge cleanly with feedback (no stuck slow-charge!)
+                f.charge_ticks = 0
+                f.charge_tier = 0
+                f.blue_armor = False
+                self._record_event(events, EventType.CHARGE_START, f.fighter_id, x=f.x, y=f.y, detail="water_block")
+                self._enter_idle(f)
+                return
             if cmd.combat == CombatAction.ULTIMATE_V and f.rage >= MAX_RAGE - 1e-4 and f.silence_ticks <= 0:
                 self._enter_ultimate_v(f)
                 return
@@ -1624,6 +1634,13 @@ class CombatEngine:
             return
         if (not in_water) and c == CombatAction.HOLD_CHARGE:
             self._enter_charging(f, opp, cmd, events)
+            return
+        if in_water and c in (CombatAction.HOLD_CHARGE, CombatAction.PARRY, CombatAction.HEAL_C):
+            if f.state_tick % 24 == 0:
+                self._record_event(events, EventType.CHARGE_START, f.fighter_id, x=f.x, y=f.y, detail="water_block")
+        if in_water and c == CombatAction.RELEASE_BLUE:
+            # Tapping/releasing LMB in water executes crisp white slash instead of dropping input!
+            self._enter_attack(f, opp, cmd, FighterState.WHITE_1, ws.white_1, 1, events)
             return
         if c == CombatAction.WHITE_ATTACK:
             self._enter_attack(f, opp, cmd, FighterState.WHITE_1, ws.white_1, 1, events)
@@ -2022,8 +2039,10 @@ class CombatEngine:
                 layout = get_floor_layout(f.floor)
                 rad_pad = 28.0 if self.require_interact_for_portal else 0.0
                 for p in layout.portals:
+                    if self.require_interact_for_portal and abs(p.target_floor - f.floor) != 1:
+                        continue  # Strictly adjacent floors only (|target - cur| == 1)!
                     if p.target_floor > self._max_unlocked_floor:
-                        continue  # Locked higher floor until Showdown stage is cleared!
+                        continue  # Locked higher floor until Boss is cleared!
                     if math.hypot(f.x - p.x, f.y - p.y) <= p.radius + rad_pad:
                         old_floor = f.floor
                         f.floor = p.target_floor

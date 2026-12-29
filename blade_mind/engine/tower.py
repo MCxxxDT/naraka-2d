@@ -225,6 +225,7 @@ class TowerBossSpec:
     boss_dmg_mult: float
     vision_range: float
     affix_label: str = ""
+    req_level: int = 1
 
 
 _BOSS_TEMPLATES: Tuple[Tuple[str, str, str, str, str, float], ...] = (
@@ -279,9 +280,11 @@ def build_tower_floor_boss(
     else:
         rarity = "red"
 
-    base_hp = 780.0 + (fl - 1) * 95.0
-    base_aegis = 210.0 + (fl - 1) * 38.0
-    dmg_mult = 1.0 + max(0, fl - 2) * 0.04
+    # Rebalanced infinite-tower curve so Floor 20+ bosses stay fair (no absurd 1-shot sponges!)
+    req_level = max(1, 1 + int((fl - 1) * 0.85))
+    base_hp = 760.0 + (fl - 1) * 58.0
+    base_aegis = 200.0 + (fl - 1) * 22.0
+    dmg_mult = min(2.15, 1.0 + max(0, fl - 2) * 0.022)
     affix_label = ""
     if fl >= 7:
         aff = _AFFIXES[(fl + cycle) % len(_AFFIXES)]
@@ -303,9 +306,10 @@ def build_tower_floor_boss(
         boss_rarity=rarity,
         boss_hp=round(base_hp, 0),
         boss_aegis=round(base_aegis, 0),
-        boss_dmg_mult=round(dmg_mult, 3),
+        boss_dmg_mult=round(min(2.35, dmg_mult), 3),
         vision_range=min(500.0, vis + cycle * 15.0),
         affix_label=affix_label,
+        req_level=req_level,
     )
 
 

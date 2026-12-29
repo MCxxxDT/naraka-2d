@@ -1405,7 +1405,12 @@ class InkRenderer:
 
         self._draw_decals(cx, cy)
         self._draw_props(self.world, cx, cy)
-        self._draw_floor_portals(self.world, floor_layout, arena, cx, cy, tower_mode=telemetry.tower_mode)
+        self._draw_floor_portals(
+            self.world, floor_layout, arena, cx, cy,
+            tower_mode=telemetry.tower_mode,
+            tower_floor=telemetry.tower_floor,
+            tower_cleared=telemetry.tower_cleared_awaiting_exit,
+        )
         if waters or hazards:
             self._draw_terrain_and_hazards(self.world, waters, hazards, cx, cy)
             # Subtle diegetic swim indicator on the player when wading in water
@@ -1534,7 +1539,17 @@ class InkRenderer:
             col = (244, 134, 62, int(135 * flick))
             pygame.draw.circle(self.over, col, (int(e[0]), int(e[1])), max(1, int(e[4])))
 
-    def _draw_floor_portals(self, surf: pygame.Surface, layout: FloorLayout, arena: ArenaSnapshot, cx: float, cy: float, tower_mode: bool = False) -> None:
+    def _draw_floor_portals(
+        self,
+        surf: pygame.Surface,
+        layout: FloorLayout,
+        arena: ArenaSnapshot,
+        cx: float,
+        cy: float,
+        tower_mode: bool = False,
+        tower_floor: int = 1,
+        tower_cleared: bool = False,
+    ) -> None:
         if not arena.multi_floor_enabled:
             return
         opp_floor = arena.fighters[1].floor
@@ -1545,9 +1560,13 @@ class InkRenderer:
             if sx < -80 or sx > WINDOW_WIDTH + 80 or sy < -80 or sy > WINDOW_HEIGHT + 80:
                 continue
             rad = int(p.radius)
-            is_locked = p.target_floor > arena.max_unlocked_floor
+            non_adj = tower_mode and abs(p.target_floor - p1_floor) != 1
+            treat_as_up = (p.target_floor > p1_floor) or (tower_mode and p1_floor == 7 and tower_cleared)
+            up_locked = tower_mode and treat_as_up and (not tower_cleared)
+            down_locked = tower_mode and (not treat_as_up) and (tower_floor <= 1)
+            is_locked = (p.target_floor > arena.max_unlocked_floor and not (tower_mode and p1_floor == 7 and tower_cleared)) or non_adj or up_locked or down_locked
             if is_locked:
-                # Sealed bronze-iron gate for progressive Showdown floor locking
+                # Sealed bronze-iron gate for progressive Showdown/Tower floor locking
                 pygame.draw.circle(self.under, (26, 22, 24, 186), (int(sx), int(sy)), rad)
                 pygame.draw.circle(self.under, (156, 114, 78, 235), (int(sx), int(sy)), rad, 3)
                 d = int(rad * 0.56)
@@ -1556,7 +1575,10 @@ class InkRenderer:
                 # Center padlock emblem
                 pygame.draw.rect(self.under, (218, 168, 96, 245), (int(sx - 6), int(sy - 2), 12, 10), border_radius=2)
                 pygame.draw.arc(self.under, (218, 168, 96, 245), (int(sx - 5), int(sy - 9), 10, 10), 0, math.pi, 2)
-                tag = "击破本层首领后开启" if tower_mode else f"未解锁 · 第 {p.target_floor + 1} 关开启"
+                if tower_mode:
+                    tag = "已是最底层" if down_locked else ("不可跨层跳转" if non_adj else f"击破首领开启 第{tower_floor + 1}层")
+                else:
+                    tag = f"未解锁 · 第 {p.target_floor + 1} 关开启"
                 tw = get_font(11, "ui", True).size(tag)[0] + 14
                 pill_y = sy + rad + 16 if sy < 190 else sy - rad - 14
                 pr = pygame.Rect(int(sx - tw // 2), int(pill_y - 10), tw, 20)
@@ -1564,7 +1586,7 @@ class InkRenderer:
                 pygame.draw.rect(surf, (164, 118, 76), pr, 1, border_radius=3)
                 self.text(surf, tag, 11, (238, 194, 138), pr.center, "center", "ui", True)
                 continue
-            leads_to_opp = (opp_floor != p1_floor) and (
+            leads_to_opp = (not tower_mode) and (opp_floor != p1_floor) and (
                 p.target_floor == opp_floor
                 or (opp_floor > p1_floor and p.target_floor > p1_floor)
                 or (opp_floor < p1_floor and p.target_floor < p1_floor)
@@ -1572,7 +1594,10 @@ class InkRenderer:
             col = C["red_parry"] if leads_to_opp else C["portal_gold"]
             pygame.draw.circle(self.under, (*col, int(36 + 26 * pulse)), (int(sx), int(sy)), rad)
             pygame.draw.circle(self.under, (*col, 220), (int(sx), int(sy)), rad, 2)
-            tag = f"敌方在此 · {p.label}" if leads_to_opp else p.label
+            if tower_mode:
+                tag = f"[E] ↑ 前往第 {tower_floor + 1} 层" if treat_as_up else f"[E] ↓ 返回第 {max(1, tower_floor - 1)} 层"
+            else:
+                tag = f"敌方在此 · {p.label}" if leads_to_opp else p.label
             tag_y = sy + rad + 16 if sy < 140 else sy - rad - 10
             self.text_outlined(surf, tag, 12, C["ink_dark"], C["obsidian"], (sx, tag_y), "center", "ui")
 
@@ -1875,6 +1900,14 @@ class InkRenderer:
     def _call(self, text, x, y, color, size, outline=None, life=62) -> None:
         self.callouts.append(Callout(text, x, y - 36, color, size, life, outline or C["obsidian"]))
 
+    def _dmg_num(self, value: float, x: float, y: float, color: Color, size: int = 24, suffix: str = "", life: int = 44) -> None:
+        amt = int(round(value))
+        if amt <= 0:
+            return
+        jx = self._rng.uniform(-16.0, 16.0)
+        jy = self._rng.uniform(-8.0, 6.0)
+        self.callouts.append(Callout(f"-{amt}{suffix}", x + jx, y - 42 + jy, color, size, life, C["obsidian"]))
+
     def _on_event(self, ev: CombatEvent, arena: ArenaSnapshot) -> None:
         et = ev.event_type
         actor, target = ev.actor_id, ev.target_id
@@ -1883,6 +1916,12 @@ class InkRenderer:
             ax, ay = self._fpos(arena, actor)
             self._splat(x, y, math.atan2(y - ay, x - ax), 12, C["white_blade"])
             self._sparks(x, y, 8, [C["white_blade"], (255, 224, 178)], (2.5, 7.0), (8, 16))
+            if ev.detail == "hazard_spikes":
+                self._dmg_num(ev.value, x, y, (255, 206, 92), 28)
+            elif target == 0:
+                self._dmg_num(ev.value, x, y, (255, 134, 122), 26)
+            else:
+                self._dmg_num(ev.value, x, y, (248, 248, 252), 24)
             if "lianhuan" in ev.detail:
                 self._sparks(ax, ay, 8, [C["dodge_gold"], (255, 244, 180)], (2.0, 6.0), (10, 18))
                 self._call("连环+10精", ax, ay - 52, C["dodge_gold"], 19, C["obsidian"], 34)
@@ -1896,7 +1935,10 @@ class InkRenderer:
             self.focus = (x, y, C["blue_tier2"])
         elif et == EventType.CHARGE_START:
             x, y = self._fpos(arena, actor)
-            self._ring(x, y, 50, 18, 16, C["blue_focus"], 3)
+            if ev.detail == "water_block":
+                self._call("水中禁蓄振!", x, y - 56, (164, 232, 248), 20, C["obsidian"], 36)
+            else:
+                self._ring(x, y, 50, 18, 16, C["blue_focus"], 3)
         elif et == EventType.CHARGE_TIER1:
             x, y = self._fpos(arena, actor)
             self._ring(x, y, 16, 66, 16, C["blue_focus"], 4)
@@ -1921,11 +1963,13 @@ class InkRenderer:
             if ev.detail == "shihun_wave":
                 self._splat(x, y, a, 18, (112, 168, 255), (3, 11))
                 self._sparks(x, y, 22, [(138, 198, 255), (228, 246, 255)], (3, 10))
-                self._call("噬魂刀气!", x, y - 48, (156, 218, 255), 40, (12, 20, 44), 56)
+                self._dmg_num(ev.value, x, y, (156, 218, 255), 32, "!")
+                self._call("噬魂刀气!", x, y - 74, (156, 218, 255), 30, (12, 20, 44), 48)
             else:
                 self._splat(x, y, a, 22, C["blue_focus"], (3, 10))
                 self._splat(x, y, a, 10, (12, 14, 20), (2, 8))
-                self._call("重斩!", x, y - 38, C["blue_focus"], 52, C["obsidian"])
+                self._dmg_num(ev.value, x, y, (255, 112, 98) if target == 0 else C["blue_focus"], 34, "!")
+                self._call("重斩!", x, y - 74, C["blue_focus"], 42, C["obsidian"])
             self.shake = max(self.shake, 7.5)
         elif et == EventType.BLUE_ARMOR_ABSORB:
             x, y = self._evpos(ev, arena, True)
@@ -1965,7 +2009,8 @@ class InkRenderer:
             self.slashes.append(Slash((x + 125, y - 102), (x - 125, y + 102), 24, (255, 240, 224), 9))
             self._splat(x, y, 0, 32, C["red_parry"], (3, 12), spread=math.pi)
             self._ring(x, y, 10, 162, 22, C["red_parry"], 6)
-            self._call("处决!", x, y - 50, C["red_parry"], 74, C["obsidian"], 84)
+            self._call("处决!", x, y - 82, C["red_parry"], 58, C["obsidian"], 76)
+            self._dmg_num(ev.value, x, y, (255, 92, 86), 42, "!", life=64)
             self.shake = max(self.shake, 14.0)
             self.flash = ((255, 220, 206), 115.0)
             self.focus = (x, y, C["red_parry"])
@@ -2143,7 +2188,8 @@ class InkRenderer:
                 a = k * math.pi / 3.0
                 self.slashes.append(Slash(pol(x, y, a, -92), pol(x, y, a, 92), 20, (242, 46, 72), 8))
             self._sparks(x, y, 48, [(255, 62, 86), (178, 38, 122), (255, 232, 236)], (4, 14))
-            self._call("赤练引爆 · 眩晕!", x, y - 62, (255, 96, 118), 54, (32, 6, 16), 86)
+            self._call("赤练引爆 · 眩晕!", x, y - 88, (255, 96, 118), 44, (32, 6, 16), 82)
+            self._dmg_num(ev.value, x, y, (255, 108, 128), 36, "!", life=60)
             self.flash = ((226, 36, 62), 96.0)
             self.shake = max(self.shake, 11.5)
         elif et == EventType.HERO_TETHER_BREAK:
@@ -2152,6 +2198,9 @@ class InkRenderer:
             self._call("遮挡挣脱!", x, y - 56, (232, 226, 214), 30, C["obsidian"], 48)
         elif et == EventType.FIREBALL_HIT:
             x, y = self._evpos(ev, arena, True)
+            if ev.detail == "burn_dot":
+                self._dmg_num(ev.value, x, y, (255, 158, 56), 20, "", life=34)
+                return
             self._ring(x, y, 10, 116, 20, (255, 118, 28), 9, 54)
             self._ring(x, y, 4, 68, 14, (255, 232, 122), 4)
             for _ in range(32):
@@ -2163,7 +2212,9 @@ class InkRenderer:
                                                "flame", 0.92))
             self.decals.append(Particle(x, y, 0, 0, 190, self._rng.uniform(12, 20), (146, 52, 20), "blot"))
             if ev.target_id in (0, 1):
-                self._call("巨焰轰击!", x, y - 56, (255, 178, 62), 44, (46, 12, 6), 62)
+                self._dmg_num(ev.value, x, y, (255, 172, 62), 30, "!", life=50)
+                lbl = "爆燃!" if ev.detail == "hazard_barrel" else ("顶撞!" if ev.detail == "tackle" else "巨焰轰击!")
+                self._call(lbl, x, y - 78, (255, 178, 62), 36, (46, 12, 6), 54)
                 self.shake = max(self.shake, 8.8)
         elif et == EventType.ICE_SHATTER:
             x, y = self._evpos(ev, arena)
@@ -2172,7 +2223,9 @@ class InkRenderer:
                 a = k * math.pi / 4.0
                 self.slashes.append(Slash(pol(x, y, a, 12), pol(x, y, a, 116), 16, (186, 246, 255), 6))
             self._sparks(x, y, 36, [(128, 228, 255), (236, 252, 255), (72, 168, 226)], (4, 12))
-            self._call("碎冰寒爆!", x, y - 56, (176, 246, 255), 42, (12, 34, 54), 60)
+            if ev.value > 0:
+                self._dmg_num(ev.value, x, y, (176, 246, 255), 30, "!")
+            self._call("碎冰寒爆!", x, y - 78, (176, 246, 255), 36, (12, 34, 54), 56)
             self.shake = max(self.shake, 5.2)
         elif et == EventType.FROST_DASH:
             ox, oy = ev.x, ev.y

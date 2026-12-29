@@ -63,7 +63,7 @@ TOWER_MAP_VARIANTS: Tuple[TowerMapVariant, ...] = (
     TowerMapVariant(3, 1, "酒窖厅堂·烈焰", "暖灯", (), (ArenaHazard("br1", "barrel", 340, 300, 28, 0, 36, 1, 105, 140), ArenaHazard("br2", "barrel", 620, 420, 28, 0, 36, 1, 105, 140))),
     TowerMapVariant(4, 2, "雕花雅阁·曲池", "薄雾", (WaterZone(480, 220, 118, 56, "玉池"),), (ArenaHazard("br3", "barrel", 480, 500, 28, 0, 36, 1, 95, 125),)),
     TowerMapVariant(5, 2, "寒阁暗井·机弩", "夜风", (), (ArenaHazard("sp3", "spikes", 480, 440, 62, 300, 64, 24, 52),)),
-    TowerMapVariant(6, 3, "观澜回廊·浅滩", "烟雨", (WaterZone(320, 360, 86, 68, "浅滩"), WaterZone(640, 360, 86, 68, "浅滩")), ()),
+    TowerMapVariant(6, 3, "观澜回廊·浅滩", "烟雨", (WaterZone(280, 480, 84, 48, "浅滩"), WaterZone(680, 480, 84, 48, "浅滩")), ()),
     TowerMapVariant(7, 3, "长廊烽火·连桶", "残阳", (), (ArenaHazard("br4", "barrel", 420, 220, 28, 0, 34, 1, 100, 135), ArenaHazard("br5", "barrel", 540, 500, 28, 0, 34, 1, 100, 135))),
     TowerMapVariant(8, 4, "陨星演武·铁刺阵", "暮风", (), (ArenaHazard("sp4", "spikes", 320, 260, 54, 320, 66, 24, 50), ArenaHazard("sp5", "spikes", 640, 460, 54, 340, 66, 24, 50))),
     TowerMapVariant(9, 4, "涉水演武·莲池", "清风", (WaterZone(480, 500, 150, 66, "演武池"),), (ArenaHazard("br6", "barrel", 280, 360, 28, 0, 36, 1, 100, 135),)),

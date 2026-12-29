@@ -194,8 +194,10 @@ def test_infinite_tower_eight_themes_persistent_hp_backpack_and_silent_trainer(t
     app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, scancode=pygame.KSCAN_2)])
     assert app.engine.fighters[0].weapon_id == "spear" and app.engine.fighters[0].weapon_rarity == "purple"
 
-    # Walk to exit portal and press [E] -> opens PORTAL_CONFIRM modal; confirming enters F2 with persisted HP + medkit!
-    portal = FLOOR_LAYOUTS[app.engine.fighters[0].floor].portals[0]
+    # Walk to UP exit portal and press [E] -> opens PORTAL_CONFIRM modal; confirming enters F2 with persisted HP + medkit!
+    cur_fl = app.engine.fighters[0].floor
+    ps = FLOOR_LAYOUTS[cur_fl].portals
+    portal = next((p for p in ps if p.target_floor > cur_fl), ps[0])
     app.engine.fighters[0].x, app.engine.fighters[0].y = portal.x, portal.y
     app.engine.fighters[0].floor_cd = 0
     app.step_frame(events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_e, scancode=pygame.KSCAN_E)])

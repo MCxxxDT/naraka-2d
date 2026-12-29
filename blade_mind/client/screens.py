@@ -804,12 +804,22 @@ class GameScreens:
             pygame.draw.circle(screen, (18, 19, 22), (line_x, 174), 10)
             pygame.draw.circle(screen, WHITE, (line_x, 174), 10, 4)
 
+            st0, gap0, _, _ = camp.check_tower_floor_access(t_next)
+            lv_badge = (
+                f"推荐 Lv.{bs0.req_level}"
+                if st0 == "ok"
+                else (f"推荐 Lv.{bs0.req_level} · 越级 -{gap0}" if st0 == "suppressed" else f"等级锁 · 需 Lv.{max(1, bs0.req_level - 5)}")
+            )
             self._txt(screen, f"第 {t_next} 层", 16, SILVER, (line_x + 42, 158), "topleft", "ui", True)
+            self._txt(screen, lv_badge, 14, WHITE if st0 == "ok" else (244, 196, 118) if st0 == "suppressed" else (238, 108, 104), (line_x + 120, 159), "topleft", "ui", True)
             self._txt(screen, bs0.boss_name, 52, WHITE, (line_x + 42, 184), "topleft", "brush", True, shadow=True)
             self._txt(screen, FLOOR_LAYOUTS[bs0.theme_floor_id].name_cn, 16, SILVER, (line_x + 42, 248), "topleft", "ui")
 
-            cta_lbl = "踏入无尽塔" if camp.tower_last_status != "dead" else f"再战第 {t_next} 层"
-            self._draw_white_pill_btn(screen, pygame.Rect(line_x + 42, 286, 276, 56), cta_lbl, "start_tower_resume", keycap="RET", font_size=22)
+            if st0 == "hard_locked":
+                self._draw_white_pill_btn(screen, pygame.Rect(line_x + 42, 286, 276, 56), "等级不足", "noop_locked", font_size=22)
+            else:
+                cta_lbl = "踏入无尽塔" if camp.tower_last_status != "dead" else f"再战第 {t_next} 层"
+                self._draw_white_pill_btn(screen, pygame.Rect(line_x + 42, 286, 276, 56), cta_lbl, "start_tower_resume", keycap="RET", font_size=22)
 
             # Secondary inline text links (切换英雄/神兵 + 从第1层重开)
             sw_r = pygame.Rect(line_x + 344, 298, 148, 32)
@@ -822,7 +832,7 @@ class GameScreens:
                 hov_fr = fr_r.collidepoint(self._mouse_pos)
                 self._txt(screen, "从第 1 层重开", 14, WHITE if hov_fr else MUTED, fr_r.midleft, "midleft", "ui", hov_fr, shadow=True)
 
-            # Upcoming 5 floors along vertical timeline with colored rarity diamonds (game content!)
+            # Upcoming 5 floors along vertical timeline (dynamic x prevents `· 4重` overlapping `仙品+`!)
             for offset in range(1, 6):
                 fl = t_next + offset
                 bs = build_tower_floor_boss(fl)
@@ -830,8 +840,8 @@ class GameScreens:
                 fy = 342 + offset * 48
                 self._draw_diamond(screen, (line_x, fy), 7, color=rs.color, filled=True)
                 self._txt(screen, f"第 {fl} 层", 15, MUTED, (line_x + 42, fy), "midleft", "ui")
-                self._txt(screen, bs.boss_name, 26, (214, 216, 222), (line_x + 122, fy), "midleft", "brush", False, shadow=True)
-                self._txt(screen, f"{rs.label_cn}品+", 14, MUTED, (line_x + 286, fy), "midleft", "ui")
+                nr = self._txt(screen, bs.boss_name, 26, (214, 216, 222), (line_x + 122, fy), "midleft", "brush", False, shadow=True)
+                self._txt(screen, f"Lv.{bs.req_level} · {rs.label_cn}品+", 14, MUTED, (max(line_x + 318, nr.right + 18), fy), "midleft", "ui")
 
             # Bottom keys
             self._draw_keycap(screen, "Esc", (86, WINDOW_HEIGHT - 44), "center", size=14, min_w=42)
@@ -1598,14 +1608,15 @@ class GameScreens:
         loot_data: Optional[Dict[str, Any]] = None,
     ) -> None:
         screen.blit(self._get_sub_bg(), (0, 0))
-        nxt_fl = tower_floor + 1
+        delta = int((loot_data or {}).get("portal_delta", 1))
+        nxt_fl = max(1, tower_floor + delta)
         bs = build_tower_floor_boss(nxt_fl)
         rs = get_rarity_spec(bs.boss_rarity)
         self._blit_feathered_hero(screen, bs.boss_hero_id, side="right", height=720, alpha=238, x_offset=60)
         self._draw_embers(screen)
 
         self._draw_vertical_watermark(screen, "传送门", 52, 118, size=20, alpha=205)
-        self._draw_underline_title(screen, "踏入传送门", 112, 108, size=50, rule_w=0)
+        self._draw_underline_title(screen, "踏入传送门" if delta > 0 else "返回上一层", 112, 108, size=50, rule_w=0)
 
         # Wide bottom rounded frosted-glass pill bar (11-portal-confirm.png!)
         bar = pygame.Rect(190, 562, 900, 102)
@@ -1613,7 +1624,7 @@ class GameScreens:
         draw_hero_portrait(screen, bs.boss_hero_id, (bar.x + 62, bar.centery), size=68, ring_color=WHITE)
         self._txt(screen, f"第 {nxt_fl} 层 · {bs.boss_name}", 28, WHITE, (bar.x + 116, bar.centery - 14), "midleft", "brush", True, shadow=True)
         self._draw_diamond(screen, (bar.x + 124, bar.centery + 20), 6, color=rs.color, filled=True)
-        self._txt(screen, f"掉落 {rs.label_cn}品+", 14, SILVER, (bar.x + 140, bar.centery + 20), "midleft", "ui")
+        self._txt(screen, f"推荐 Lv.{bs.req_level} · 掉落 {rs.label_cn}品+", 14, SILVER, (bar.x + 140, bar.centery + 20), "midleft", "ui")
 
         # Stay button + Esc keycap
         stay_hit = pygame.Rect(bar.right - 418, bar.centery - 22, 146, 44)
@@ -1623,5 +1634,5 @@ class GameScreens:
 
         self._draw_white_pill_btn(
             screen, pygame.Rect(bar.right - 252, bar.centery - 28, 224, 56),
-            "确认登层", "portal_confirm_next", keycap="RET", font_size=22,
+            "确认登层" if delta > 0 else "确认返层", "portal_confirm_next", keycap="RET", font_size=22,
         )

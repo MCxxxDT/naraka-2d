@@ -164,6 +164,7 @@ class GameApp:
         self._tower_loot_data: Optional[Dict[str, object]] = None
         self._tower_loot_drop_id: int = -1
         self._return_to_loot_box: bool = False
+        self._portal_target_delta: int = 1
         self._current_tower_boss: Optional[TowerBossSpec] = None
         self.map_bag: TowerMapShuffleBag = TowerMapShuffleBag(seed=seed or 2026)
         self._current_map_variant: Optional[TowerMapVariant] = None
@@ -506,6 +507,8 @@ class GameApp:
         active = self.inventory.active_weapon
         p1_w = active.weapon_id if active is not None else "unarmed"
         p1_r = active.rarity if active is not None else "white"
+        t_status, t_gap, p1_supp, boss_supp = self.showdown.check_tower_floor_access(self.tower_floor)
+        self._current_suppression_gap = t_gap if t_status in ("suppressed", "hard_locked") else 0
         self._arena = self.engine.reset(
             single_round=True,
             start_floor=mv.theme_floor_id,
@@ -524,8 +527,8 @@ class GameApp:
             p1_start_hp=self._tower_hp,
             p1_start_heals=self._tower_heals,
             p1_start_grapples=self._tower_grapples,
-            p1_dmg_mult=self.showdown.player_level_dmg_mult,
-            p2_dmg_mult=spec.boss_dmg_mult,
+            p1_dmg_mult=round(self.showdown.player_level_dmg_mult * p1_supp, 3),
+            p2_dmg_mult=round(spec.boss_dmg_mult * boss_supp, 3),
             p2_name=spec.boss_name,
             require_interact_for_portal=True,
         )
@@ -938,12 +941,23 @@ class GameApp:
             self.screen_state = ScreenState.BACKPACK
         elif act_name in ("loot_continue_next", "portal_confirm_next"):
             self._return_to_loot_box = False
+            delta = 1 if act_name == "loot_continue_next" else getattr(self, "_portal_target_delta", 1)
+            if delta > 0 and not self._tower_cleared_awaiting_exit:
+                self.screen_state = ScreenState.IN_GAME
+                return
+            target_fl = max(1, self.tower_floor + delta)
+            if delta > 0:
+                t_st, _gap, _, _ = self.showdown.check_tower_floor_access(target_fl)
+                if t_st == "hard_locked":
+                    self.screen_state = ScreenState.SHOWDOWN_HUB
+                    return
             self._claim_tower_loot()
             f0 = self.engine.fighters[0]
             self._tower_hp = max(1.0, f0.hp)
             self._tower_heals = f0.heal_charges
             self._tower_grapples = f0.grapple_charges
-            self.tower_floor += 1
+            self.tower_floor = target_fl
+            self._portal_target_delta = 1
             self._load_tower_floor()
             self.screen_state = ScreenState.IN_GAME
         elif act_name == "loot_save_exit":
@@ -1108,7 +1122,11 @@ class GameApp:
                 grapple_charges=self.engine.fighters[0].grapple_charges,
                 tower_floor=self.tower_floor,
                 tower_mode=self.tower_mode,
-                loot_data=self._tower_loot_data,
+                loot_data=(
+                    {**(self._tower_loot_data or {}), "portal_delta": getattr(self, "_portal_target_delta", 1)}
+                    if self.screen_state == ScreenState.PORTAL_CONFIRM
+                    else self._tower_loot_data
+                ),
             )
             ma = self.screens.handle_events(
                 self.screen_state,
@@ -1286,7 +1304,8 @@ class GameApp:
                                     self.input_handler.reset()
                                     return self._arena
 
-                    # Pressing [E] near an unlocked portal opens confirmation modal (`PORTAL_CONFIRM`)!
+                    # Pressing [E] near an unlocked ADJACENT portal opens confirmation modal (`PORTAL_CONFIRM`)!
+                    # Next floor (+1) is strictly sealed until Boss defeated; lower floor (-1) goes DOWN (-1, never +1!).
                     if cmd0_human.interact:
                         f0 = self.engine.fighters[0]
                         near_drop = any(
@@ -1298,24 +1317,41 @@ class GameApp:
                         if not near_drop:
                             layout = get_floor_layout(f0.floor)
                             for pt in layout.portals:
-                                if pt.target_floor <= self.engine._max_unlocked_floor:
-                                    if (pt.x - f0.x) ** 2 + (pt.y - f0.y) ** 2 <= (pt.radius + 28.0) ** 2:
-                                        self.screen_state = ScreenState.PORTAL_CONFIRM
-                                        self.input_handler.reset()
-                                        return self._arena
+                                if abs(pt.target_floor - f0.floor) != 1:
+                                    continue
+                                going_up = (pt.target_floor > f0.floor) or (f0.floor == 7 and self._tower_cleared_awaiting_exit)
+                                if going_up and not self._tower_cleared_awaiting_exit:
+                                    continue
+                                if (not going_up) and self.tower_floor <= 1:
+                                    continue
+                                if (pt.x - f0.x) ** 2 + (pt.y - f0.y) ** 2 <= (pt.radius + 28.0) ** 2:
+                                    self._portal_target_delta = 1 if going_up else -1
+                                    self.screen_state = ScreenState.PORTAL_CONFIRM
+                                    self.input_handler.reset()
+                                    return self._arena
 
                     self._arena, tick_events = self.engine.step(cmd0_human, ActionCommand())
                     if tick_events:
                         self.sound.play_events(tick_events)
+                        # In Tower mode, FLOOR_CHANGE is strictly mediated via PORTAL_CONFIRM (+1/-1);
+                        # ignore raw engine jumps so players can NEVER skip a Boss or go UP from a down portal!
                         if any(e.event_type == EventType.FLOOR_CHANGE and e.actor_id == 0 for e in tick_events):
-                            self._claim_tower_loot()
                             f0 = self.engine.fighters[0]
-                            self._tower_hp = max(1.0, f0.hp)
-                            self._tower_heals = f0.heal_charges
-                            self._tower_grapples = f0.grapple_charges
-                            self.tower_floor += 1
-                            self._load_tower_floor()
-                            return self._arena
+                            parts = next(
+                                (e.detail.split("->") for e in tick_events if e.event_type == EventType.FLOOR_CHANGE and e.actor_id == 0 and "->" in e.detail),
+                                None,
+                            )
+                            old_fl = int(parts[0]) if parts else f0.floor
+                            delta = 1 if f0.floor > old_fl else -1
+                            if (delta > 0 and self._tower_cleared_awaiting_exit) or (delta < 0 and self.tower_floor > 1):
+                                self._portal_target_delta = delta
+                                self._claim_tower_loot()
+                                self._tower_hp = max(1.0, f0.hp)
+                                self._tower_heals = f0.heal_charges
+                                self._tower_grapples = f0.grapple_charges
+                                self.tower_floor = max(1, self.tower_floor + delta)
+                                self._load_tower_floor()
+                                return self._arena
                     telemetry = self._build_telemetry()
                     waters, hazards = self.engine.get_active_terrain()
                     self.renderer.render(self._arena, tick_events, telemetry, screen=self.screen, waters=waters, hazards=hazards)
@@ -1430,6 +1466,45 @@ class GameApp:
                         1, opp.delay_ticks
                     )
                     cmd1 = opp.act(ai_self, ai_seen, cur_a)
+
+                # Live-combat Tower portal guard: NEVER teleport out mid-fight to orphan the Boss!
+                # UP (+1) is strictly locked while Boss is alive; DOWN (-1) opens PORTAL_CONFIRM -> floor - 1.
+                if self.tower_mode and not self.spectator_mode and cmd0_human.interact:
+                    f0 = self.engine.fighters[0]
+                    near_drop = any(
+                        d.floor == f0.floor
+                        and d.kind != "loot_box"
+                        and (d.x - f0.x) ** 2 + (d.y - f0.y) ** 2 <= INTERACT_RADIUS_PX ** 2
+                        for d in self.engine._ground_drops
+                    )
+                    if not near_drop:
+                        for pt in get_floor_layout(f0.floor).portals:
+                            if abs(pt.target_floor - f0.floor) != 1:
+                                continue
+                            going_up = pt.target_floor > f0.floor
+                            if going_up and not self._tower_cleared_awaiting_exit:
+                                continue
+                            if (not going_up) and self.tower_floor <= 1:
+                                continue
+                            if (pt.x - f0.x) ** 2 + (pt.y - f0.y) ** 2 <= (pt.radius + 28.0) ** 2:
+                                self._portal_target_delta = 1 if going_up else -1
+                                self.screen_state = ScreenState.PORTAL_CONFIRM
+                                self.input_handler.reset()
+                                return self._arena
+
+                # In Tower mode, suppress raw engine portal teleport inside live combat (mediated by PORTAL_CONFIRM!)
+                if self.tower_mode and cmd0.interact:
+                    f0 = self.engine.fighters[0]
+                    on_portal = any(
+                        (pt.x - f0.x) ** 2 + (pt.y - f0.y) ** 2 <= (pt.radius + 28.0) ** 2
+                        for pt in get_floor_layout(f0.floor).portals
+                    )
+                    if on_portal:
+                        cmd0 = ActionCommand(
+                            move_dir=cmd0.move_dir, combat=cmd0.combat, world_move=cmd0.world_move,
+                            aim_angle=cmd0.aim_angle, grapple_target=cmd0.grapple_target,
+                            interact=False, attack_variant=cmd0.attack_variant,
+                        )
 
                 self._arena, tick_events = self.engine.step(cmd0, cmd1)
                 if tick_events:

@@ -14,7 +14,7 @@ from blade_mind.core.heroes import DEFAULT_HERO_ID
 from blade_mind.core.types import CombatEvent, EventType, RoundStats, SouljadeSpec
 from blade_mind.core.weapons import DEFAULT_WEAPON_ID
 
-MAX_PLAYER_LEVEL: int = 20
+MAX_PLAYER_LEVEL: int = 60
 LEVEL_SOFT_GAP_MAX: int = 5  # <=5 levels below: soft warning + suppression; >5: hard lock!
 
 SOULJADE_CATALOG: Tuple[SouljadeSpec, ...] = (
@@ -344,11 +344,25 @@ class ShowdownCampaign:
 
     @property
     def player_level_max_hp(self) -> float:
-        return MAX_HP + (self.player_level - 1) * 28.0
+        return MAX_HP + (self.player_level - 1) * 32.0
 
     @property
     def player_level_dmg_mult(self) -> float:
-        return 1.0 + (self.player_level - 1) * 0.025
+        return 1.0 + (self.player_level - 1) * 0.03
+
+    def check_tower_floor_access(self, tower_floor: int) -> Tuple[str, int, float, float]:
+        """Return (status, gap, p1_dmg_mult, boss_dmg_mult) for Infinite Tower recommended level."""
+        from blade_mind.engine.tower import build_tower_floor_boss
+
+        bs = build_tower_floor_boss(tower_floor)
+        gap = bs.req_level - self.player_level
+        if gap <= 0:
+            return ("ok", 0, 1.0, 1.0)
+        if gap <= LEVEL_SOFT_GAP_MAX:
+            p1_m = max(0.65, 1.0 - 0.06 * gap)
+            boss_m = 1.0 + 0.07 * gap
+            return ("suppressed", gap, round(p1_m, 3), round(boss_m, 3))
+        return ("hard_locked", gap, 0.55, 1.45)
 
     def check_stage_access(self, stage_idx: int) -> Tuple[str, int, float, float]:
         """Return (status, gap, p1_dmg_mult, boss_dmg_mult) for hybrid level gating.
