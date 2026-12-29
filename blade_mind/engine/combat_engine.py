@@ -853,7 +853,7 @@ class CombatEngine:
                 f.burn_ticks -= 1
                 if f.burn_ticks % 30 == 0 and f.hp > 1.0 and f.state != FighterState.KO:
                     burned = min(12.0, f.hp - 1.0)
-                    f.apply_damage(burned)
+                    f.apply_damage(burned, pierce_armor=True)
                     self._record_event(events, EventType.FIREBALL_HIT, 1 - i, target_id=i, value=burned, x=f.x, y=f.y, detail="burn_dot")
             if f.stamina_regen_pause_ticks > 0:
                 f.stamina_regen_pause_ticks -= 1

@@ -93,11 +93,15 @@ _SCANCODE_TO_KEY: Dict[int, int] = {
     getattr(pygame, "KSCAN_2", 31): pygame.K_2,
     getattr(pygame, "KSCAN_3", 32): pygame.K_3,
     getattr(pygame, "KSCAN_4", 33): pygame.K_4,
+    getattr(pygame, "KSCAN_5", 34): pygame.K_5,
+    getattr(pygame, "KSCAN_I", 12): pygame.K_i,
+    getattr(pygame, "KSCAN_GRAVE", 53): pygame.K_BACKQUOTE,
     getattr(pygame, "KSCAN_F1", 58): pygame.K_F1,
     getattr(pygame, "KSCAN_F2", 59): pygame.K_F2,
     getattr(pygame, "KSCAN_F3", 60): pygame.K_F3,
     getattr(pygame, "KSCAN_F4", 61): pygame.K_F4,
     getattr(pygame, "KSCAN_F8", 65): pygame.K_F8,
+    getattr(pygame, "KSCAN_F11", 68): pygame.K_F11,
     getattr(pygame, "KSCAN_ESCAPE", 41): pygame.K_ESCAPE,
     getattr(pygame, "KSCAN_RETURN", 40): pygame.K_RETURN,
     getattr(pygame, "KSCAN_TAB", 43): pygame.K_TAB,
@@ -105,8 +109,9 @@ _SCANCODE_TO_KEY: Dict[int, int] = {
 
 _KNOWN_KEYS = (
     pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_TAB,
-    pygame.K_F1, pygame.K_F2, pygame.K_F3, pygame.K_F4, pygame.K_F8,
-    pygame.K_0, pygame.K_r, pygame.K_h, pygame.K_v, pygame.K_f, pygame.K_g, pygame.K_t, pygame.K_q, pygame.K_e, pygame.K_c, pygame.K_m,
+    pygame.K_F1, pygame.K_F2, pygame.K_F3, pygame.K_F4, pygame.K_F8, pygame.K_F11,
+    pygame.K_0, pygame.K_5, pygame.K_KP5, pygame.K_i, pygame.K_BACKQUOTE,
+    pygame.K_r, pygame.K_h, pygame.K_v, pygame.K_f, pygame.K_g, pygame.K_t, pygame.K_q, pygame.K_e, pygame.K_c, pygame.K_m,
 )
 
 
@@ -132,8 +137,8 @@ RESULT_CARD_RESTART_BTN = pygame.Rect(108, 566, 236, 56)
 RESULT_CARD_REPORT_BTN = pygame.Rect(374, 574, 96, 40)
 RESULT_CARD_MENU_BTN = pygame.Rect(486, 574, 128, 40)
 
-# Top-right compact clickable pill that toggles the F2 AI-telemetry drawer + ghost/LOS overlay
-AI_DRAWER_TOGGLE_BTN = pygame.Rect(WINDOW_WIDTH - 118, 12, 102, 26)
+# Top-right compact clickable pill that toggles the F2/I AI-telemetry drawer + ghost/LOS overlay
+AI_DRAWER_TOGGLE_BTN = pygame.Rect(WINDOW_WIDTH - 130, 12, 114, 26)
 
 
 @dataclass
@@ -145,6 +150,8 @@ class UIFlags:
     toggle_debug: bool = False
     toggle_slowmo: bool = False
     toggle_dda: bool = False
+    toggle_fullscreen: bool = False
+    use_armor_powder: bool = False
     restart: bool = False
     open_report: bool = False
     quit: bool = False
@@ -370,12 +377,16 @@ class InputHandler:
                     flags.toggle_dojo_ai = True
                 elif k == pygame.K_F1:
                     flags.toggle_spectator = True
-                elif k == pygame.K_F2:
+                elif k in (pygame.K_F2, pygame.K_BACKQUOTE, pygame.K_i):
                     flags.toggle_debug = True
                 elif k == pygame.K_F3:
                     flags.toggle_slowmo = True
                 elif k == pygame.K_F4:
                     flags.toggle_dda = True
+                elif k == pygame.K_F11 or (k == pygame.K_RETURN and (getattr(ev, "mod", 0) & pygame.KMOD_ALT)):
+                    flags.toggle_fullscreen = True
+                elif k in (pygame.K_5, pygame.K_KP5):
+                    flags.use_armor_powder = True
                 elif k == pygame.K_r:
                     # Guard against accidental mid-combat [R] restarts right next to [E]/[F]/[T]!
                     if match_over or (arena is not None and arena.round_over):

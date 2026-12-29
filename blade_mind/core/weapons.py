@@ -212,19 +212,34 @@ def get_rarity_spec(rarity_id: str) -> WeaponRaritySpec:
     return RARITY_BY_ID.get(rarity_id, RARITY_CATALOG[0])
 
 
-def roll_tower_rarity(tower_floor: int, rng: Optional[random.Random] = None) -> str:
-    """Scale dropped weapon rarity across Infinite Tower floors (white -> red)."""
+ARMOR_MAX_BY_RARITY: Dict[str, float] = {
+    "none": 0.0,
+    "white": 250.0,
+    "green": 350.0,
+    "blue": 500.0,
+    "purple": 650.0,
+    "gold": 800.0,
+    "red": 1000.0,
+}
+
+
+def get_armor_max(rarity_id: str) -> float:
+    return float(ARMOR_MAX_BY_RARITY.get(rarity_id, 0.0))
+
+
+def roll_tower_rarity(tower_floor: int, rng: Optional[random.Random] = None, is_milestone: bool = False) -> str:
+    """Authentic Naraka-style rarity pacing: Red/Gold stay genuinely exciting!"""
     r = (rng or random).random()
     fl = max(1, int(tower_floor))
-    if fl <= 2:
-        return "white" if r < 0.45 else ("green" if r < 0.85 else "blue")
-    if fl <= 4:
-        return "green" if r < 0.30 else ("blue" if r < 0.78 else "purple")
+    if is_milestone or (fl % 10 == 0):
+        return "purple" if r < 0.30 else ("gold" if r < 0.78 else "red")
+    if fl <= 3:
+        return "white" if r < 0.45 else ("green" if r < 0.85 else ("blue" if r < 0.98 else "purple"))
     if fl <= 7:
-        return "blue" if r < 0.25 else ("purple" if r < 0.70 else ("gold" if r < 0.94 else "red"))
-    if fl <= 11:
-        return "purple" if r < 0.32 else ("gold" if r < 0.78 else "red")
-    return "gold" if r < 0.50 else "red"
+        return "green" if r < 0.25 else ("blue" if r < 0.70 else ("purple" if r < 0.94 else ("gold" if r < 0.99 else "red")))
+    if fl <= 15:
+        return "blue" if r < 0.35 else ("purple" if r < 0.75 else ("gold" if r < 0.94 else "red"))
+    return "blue" if r < 0.22 else ("purple" if r < 0.64 else ("gold" if r < 0.90 else "red"))
 
 
 # Unarmed (赤手空拳) fallback when parried & weapon physically dropped on the floor!

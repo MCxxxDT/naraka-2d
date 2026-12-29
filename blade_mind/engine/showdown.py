@@ -209,14 +209,19 @@ class ShowdownCampaign:
         self.last_xp_gained: int = 0
         self.last_leveled_up: int = 0
 
-        # v4.1 persistent Infinite Tower progress & loadout save (unlimited floors!)
+        # v4.1 / v7.0 persistent Infinite Tower progress & per-floor entry snapshot save
         self.tower_next_floor: int = 1
         self.tower_best_floor: int = 1
+        self.tower_frontier_floor: int = 1
+        self.tower_cleared_floors: List[int] = []
         self.tower_last_status: str = "new"  # "new" | "cleared" | "dead"
         self.tower_saved_hp: float = 0.0
         self.tower_saved_heals: int = 2
         self.tower_saved_grapples: int = 3
+        self.tower_saved_armor: float = -1.0
+        self.tower_saved_armor_powders: int = 2
         self.tower_inventory_data: dict = {}
+        self.tower_entry_snapshot: dict = {}
 
         if self._save_path is not None and self._save_path.is_file():
             self.load_progress()
@@ -251,11 +256,16 @@ class ShowdownCampaign:
                 "style_prior": list(self.habit_profile.style_prior),
                 "tower_next_floor": self.tower_next_floor,
                 "tower_best_floor": self.tower_best_floor,
+                "tower_frontier_floor": self.tower_frontier_floor,
+                "tower_cleared_floors": sorted(set(int(x) for x in self.tower_cleared_floors if int(x) >= 1)),
                 "tower_last_status": self.tower_last_status,
                 "tower_saved_hp": self.tower_saved_hp,
                 "tower_saved_heals": self.tower_saved_heals,
                 "tower_saved_grapples": self.tower_saved_grapples,
+                "tower_saved_armor": self.tower_saved_armor,
+                "tower_saved_armor_powders": self.tower_saved_armor_powders,
                 "tower_inventory_data": self.tower_inventory_data,
+                "tower_entry_snapshot": self.tower_entry_snapshot,
             }
             self._save_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError:
@@ -283,13 +293,24 @@ class ShowdownCampaign:
                     self.habit_profile.style_prior = [v / s for v in vals]
             self.tower_next_floor = max(1, int(data.get("tower_next_floor", 1) or 1))
             self.tower_best_floor = max(self.tower_next_floor, int(data.get("tower_best_floor", 1) or 1))
+            self.tower_frontier_floor = max(
+                self.tower_next_floor,
+                int(data.get("tower_frontier_floor", self.tower_next_floor) or self.tower_next_floor),
+            )
+            raw_cf = data.get("tower_cleared_floors")
+            if isinstance(raw_cf, list):
+                self.tower_cleared_floors = sorted({int(x) for x in raw_cf if int(x) >= 1})
             raw_st = str(data.get("tower_last_status", "new"))
             self.tower_last_status = raw_st if raw_st in ("new", "cleared", "dead") else "new"
             self.tower_saved_hp = max(0.0, float(data.get("tower_saved_hp", 0.0) or 0.0))
             self.tower_saved_heals = max(0, int(data.get("tower_saved_heals", 2) or 0))
             self.tower_saved_grapples = max(0, int(data.get("tower_saved_grapples", 3) or 0))
+            self.tower_saved_armor = float(data.get("tower_saved_armor", -1.0) if data.get("tower_saved_armor") is not None else -1.0)
+            self.tower_saved_armor_powders = max(0, int(data.get("tower_saved_armor_powders", 2) or 0))
             inv_d = data.get("tower_inventory_data")
             self.tower_inventory_data = inv_d if isinstance(inv_d, dict) else {}
+            es_d = data.get("tower_entry_snapshot")
+            self.tower_entry_snapshot = es_d if isinstance(es_d, dict) else {}
         except (OSError, ValueError, KeyError, TypeError):
             pass
 
@@ -301,25 +322,68 @@ class ShowdownCampaign:
         heals: int,
         grapples: int,
         inventory_dict: Optional[dict] = None,
+        *,
+        frontier_floor: Optional[int] = None,
+        cleared_floors: Optional[Sequence[int]] = None,
+        armor: Optional[float] = None,
+        armor_powders: Optional[int] = None,
+        entry_snapshot: Optional[dict] = None,
     ) -> None:
         self.tower_next_floor = max(1, int(next_floor))
         self.tower_best_floor = max(self.tower_best_floor, self.tower_next_floor)
+        if frontier_floor is not None:
+            self.tower_frontier_floor = max(self.tower_frontier_floor, int(frontier_floor))
+        else:
+            self.tower_frontier_floor = max(self.tower_frontier_floor, self.tower_next_floor)
+        if cleared_floors is not None:
+            self.tower_cleared_floors = sorted({int(x) for x in cleared_floors if int(x) >= 1})
         self.tower_last_status = status if status in ("new", "cleared", "dead") else "cleared"
         self.tower_saved_hp = max(0.0, float(hp))
         self.tower_saved_heals = max(0, int(heals))
         self.tower_saved_grapples = max(0, int(grapples))
+        if armor is not None:
+            self.tower_saved_armor = float(armor)
+        if armor_powders is not None:
+            self.tower_saved_armor_powders = max(0, int(armor_powders))
         if inventory_dict is not None:
             self.tower_inventory_data = inventory_dict
+        if entry_snapshot is not None:
+            self.tower_entry_snapshot = entry_snapshot
         self.save_progress()
 
-    def reset_tower_progress(self, full_hp: float = 0.0) -> None:
-        self.tower_next_floor = 1
+    def reset_tower_progress(self, full_hp: float = 0.0, start_floor: int = 1) -> None:
+        sf = max(1, int(start_floor))
+        self.tower_next_floor = sf
+        self.tower_frontier_floor = sf
+        self.tower_cleared_floors = []
         self.tower_last_status = "new"
         self.tower_saved_hp = max(0.0, float(full_hp))
         self.tower_saved_heals = 2
         self.tower_saved_grapples = 3
+        self.tower_saved_armor = -1.0
+        self.tower_saved_armor_powders = 2
         self.tower_inventory_data = {}
+        self.tower_entry_snapshot = {}
         self.save_progress()
+
+    def safe_restart_floor(self, level: Optional[int] = None) -> Tuple[int, int]:
+        """Return (safe_floor, req_level) matching ~max(1, player_level - 5) for full-HP restart."""
+        from blade_mind.engine.tower import build_tower_floor_boss
+
+        lvl = self.player_level if level is None else max(1, int(level))
+        if lvl <= 5:
+            return (1, 1)
+        target_req = max(1, lvl - 5)
+        best_fl = 1
+        best_req = 1
+        for fl in range(1, 120):
+            req = build_tower_floor_boss(fl).req_level
+            if req <= target_req:
+                best_fl = fl
+                best_req = req
+            else:
+                break
+        return (best_fl, best_req)
 
     def roll_tower_jade_drop(self) -> Optional[SouljadeSpec]:
         pool = [j for j in SOULJADE_CATALOG if j.jade_id not in self.owned_jades]

@@ -31,13 +31,23 @@ from blade_mind.core.types import AIMode, GameMode, ScreenState, SouljadeSpec
 from blade_mind.core.weapons import (
     DEFAULT_WEAPON_ID,
     WEAPON_CATALOG,
+    get_armor_max,
     get_rarity_spec,
     get_weapon_display_name,
     get_weapon_spec,
 )
 from blade_mind.core.world_map import FLOOR_LAYOUTS, NUM_FLOORS
 from blade_mind.engine.showdown import SHOWDOWN_STAGES, SOULJADE_BY_ID, SOULJADE_CATALOG, ShowdownCampaign
-from blade_mind.engine.tower import MAX_BAG_WEAPONS, MAX_EQUIPPED_SOULJADES, PlayerInventory, build_tower_floor_boss
+from blade_mind.engine.tower import (
+    CONSUMABLE_LABELS,
+    MAX_ARMOR_POWDERS,
+    MAX_BAG_WEAPONS,
+    MAX_EQUIPPED_SOULJADES,
+    MAX_GRAPPLE_SPOOLS,
+    MAX_HEAL_PILLS,
+    PlayerInventory,
+    build_tower_floor_boss,
+)
 
 C = COLOR_PALETTE
 Color = Tuple[int, int, int]
@@ -681,6 +691,11 @@ class GameScreens:
         tower_floor: int = 1,
         tower_mode: bool = False,
         loot_data: Optional[Dict[str, Any]] = None,
+        armor_cur: float = 0.0,
+        armor_max: float = 0.0,
+        armor_powders: int = 0,
+        live_combat: bool = False,
+        backpack_notice: str = "",
     ) -> None:
         self._frame += 1
         self._buttons = []
@@ -703,7 +718,13 @@ class GameScreens:
         elif state == ScreenState.PAUSE:
             self._render_pause_overlay(screen, sound_enabled=sound_enabled, game_mode=game_mode, tower_mode=tower_mode, tower_floor=tower_floor)
         elif state == ScreenState.BACKPACK:
-            self._render_backpack(screen, inventory, owned_jades, heal_charges=heal_charges, grapple_charges=grapple_charges, tower_floor=tower_floor)
+            self._render_backpack(
+                screen, inventory, owned_jades,
+                heal_charges=heal_charges, grapple_charges=grapple_charges,
+                tower_floor=tower_floor, armor_cur=armor_cur, armor_max=armor_max,
+                armor_powders=armor_powders, live_combat=live_combat,
+                backpack_notice=backpack_notice,
+            )
         elif state == ScreenState.LOOT_BOX:
             self._render_loot_box(screen, loot_data, tower_floor=tower_floor, inventory=inventory)
         elif state == ScreenState.PORTAL_CONFIRM:
@@ -821,13 +842,23 @@ class GameScreens:
                 cta_lbl = "踏入无尽塔" if camp.tower_last_status != "dead" else f"再战第 {t_next} 层"
                 self._draw_white_pill_btn(screen, pygame.Rect(line_x + 42, 286, 276, 56), cta_lbl, "start_tower_resume", keycap="RET", font_size=22)
 
-            # Secondary inline text links (切换英雄/神兵 + 从第1层重开)
-            sw_r = pygame.Rect(line_x + 344, 298, 148, 32)
+            # Secondary inline text links (切换英雄/神兵 + 安全层满状态重开 + 从第1层重开)
+            sw_r = pygame.Rect(line_x + 344, 288, 160, 28)
             self._buttons.append((sw_r, "open_showdown_prep", {"stage_idx": -1}))
             hov_sw = sw_r.collidepoint(self._mouse_pos)
             self._txt(screen, "切换英雄 / 神兵", 16, WHITE if hov_sw else SILVER, sw_r.midleft, "midleft", "ui", hov_sw, shadow=True)
-            if t_next > 1:
-                fr_r = pygame.Rect(line_x + 344, 330, 132, 26)
+            safe_fl, safe_req = camp.safe_restart_floor()
+            if t_next > 1 and safe_fl > 1:
+                sf_r = pygame.Rect(line_x + 344, 316, 250, 24)
+                self._buttons.append((sf_r, "start_tower_safe", {"floor": safe_fl}))
+                hov_sf = sf_r.collidepoint(self._mouse_pos)
+                self._txt(screen, f"从安全层满状态重开 (第{safe_fl}层·Lv.{safe_req})", 13, WHITE if hov_sf else (218, 224, 232), sf_r.midleft, "midleft", "ui", hov_sf, shadow=True)
+                fr_r = pygame.Rect(line_x + 344, 340, 148, 22)
+                self._buttons.append((fr_r, "start_tower_fresh", {}))
+                hov_fr = fr_r.collidepoint(self._mouse_pos)
+                self._txt(screen, "从第 1 层重开", 12, WHITE if hov_fr else MUTED, fr_r.midleft, "midleft", "ui", hov_fr, shadow=True)
+            elif t_next > 1:
+                fr_r = pygame.Rect(line_x + 344, 320, 148, 26)
                 self._buttons.append((fr_r, "start_tower_fresh", {}))
                 hov_fr = fr_r.collidepoint(self._mouse_pos)
                 self._txt(screen, "从第 1 层重开", 14, WHITE if hov_fr else MUTED, fr_r.midleft, "midleft", "ui", hov_fr, shadow=True)
@@ -838,10 +869,11 @@ class GameScreens:
                 bs = build_tower_floor_boss(fl)
                 rs = get_rarity_spec(bs.boss_rarity)
                 fy = 342 + offset * 48
-                self._draw_diamond(screen, (line_x, fy), 7, color=rs.color, filled=True)
-                self._txt(screen, f"第 {fl} 层", 15, MUTED, (line_x + 42, fy), "midleft", "ui")
-                nr = self._txt(screen, bs.boss_name, 26, (214, 216, 222), (line_x + 122, fy), "midleft", "brush", False, shadow=True)
-                self._txt(screen, f"Lv.{bs.req_level} · {rs.label_cn}品+", 14, MUTED, (max(line_x + 318, nr.right + 18), fy), "midleft", "ui")
+                self._draw_diamond(screen, (line_x, fy), 9 if bs.is_milestone else 7, color=C["ochre_gold"] if bs.is_milestone else rs.color, filled=True)
+                self._txt(screen, f"第 {fl} 层", 15, (255, 226, 152) if bs.is_milestone else MUTED, (line_x + 42, fy), "midleft", "ui", bs.is_milestone)
+                nr = self._txt(screen, bs.boss_name, 26, (248, 232, 186) if bs.is_milestone else (214, 216, 222), (line_x + 122, fy), "midleft", "brush", bs.is_milestone, shadow=True)
+                ms_tag = " · 十层大关" if bs.is_milestone else ""
+                self._txt(screen, f"Lv.{bs.req_level} · {rs.label_cn}品+{ms_tag}", 14, (248, 214, 134) if bs.is_milestone else MUTED, (max(line_x + 318, nr.right + 18), fy), "midleft", "ui")
 
             # Bottom keys
             self._draw_keycap(screen, "Esc", (86, WINDOW_HEIGHT - 44), "center", size=14, min_w=42)
@@ -1247,16 +1279,17 @@ class GameScreens:
             pygame.draw.circle(screen, WHITE if on else (138, 140, 148), (knob_x, tr.centery), 12)
             pygame.draw.line(screen, (88, 90, 98), (lx, ty + 28), (rx, ty + 28), 1)
 
-        # Clean Keycap Reference Grid
+        # Clean Keycap Reference Grid (Space primary to avoid Windows Shift Sticky Keys!)
         self._txt(screen, "键位", 18, WHITE, (lx, 466), "midleft", "ui", True)
         self._draw_keycap(screen, "WASD", (lx + 28, 514), "center", size=14, min_w=58)
         self._txt(screen, "走位", 15, SILVER, (lx + 70, 514), "midleft", "ui")
-        self._draw_keycap(screen, "Shift", (lx + 244, 514), "center", size=14, min_w=58)
-        self._txt(screen, "闪避", 15, SILVER, (lx + 286, 514), "midleft", "ui")
-        self._draw_keycap(screen, "F", (lx + 14, 560), "center", size=14, min_w=28)
-        self._txt(screen, "技能", 15, SILVER, (lx + 40, 560), "midleft", "ui")
-        self._draw_keycap(screen, "V", (lx + 228, 560), "center", size=14, min_w=28)
-        self._txt(screen, "奥义", 15, SILVER, (lx + 254, 560), "midleft", "ui")
+        self._draw_keycap(screen, "Space", (lx + 244, 514), "center", size=14, min_w=64)
+        self._txt(screen, "闪避", 15, SILVER, (lx + 290, 514), "midleft", "ui")
+        self._draw_keycap(screen, "F / V", (lx + 24, 558), "center", size=13, min_w=50)
+        self._txt(screen, "技能/奥义", 14, SILVER, (lx + 58, 558), "midleft", "ui")
+        self._draw_keycap(screen, "I / `", (lx + 244, 558), "center", size=13, min_w=52)
+        self._txt(screen, "AI透视", 14, SILVER, (lx + 280, 558), "midleft", "ui")
+        self._txt(screen, "[5] 护甲粉末 · [F11] 切换全屏/窗口 · 开背包不暂停战斗", 12, MUTED, (lx, 592), "midleft", "ui")
 
         self._draw_white_pill_btn(screen, pygame.Rect(lx, 614, rx - lx, 56), "保存", "back_prev", keycap="RET", font_size=22)
 
@@ -1396,67 +1429,89 @@ class GameScreens:
         heal_charges: int = 0,
         grapple_charges: int = 0,
         tower_floor: int = 1,
+        armor_cur: float = 0.0,
+        armor_max: float = 0.0,
+        armor_powders: int = 0,
+        live_combat: bool = False,
+        backpack_notice: str = "",
     ) -> None:
-        if self._dim_blur is None:
-            self._dim_blur = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
-            self._dim_blur.fill((8, 9, 12, 198))
-        screen.blit(self._dim_blur, (0, 0))
-        self._blit_feathered_hero(screen, "ning_hongye", side="left", height=720, alpha=236, x_offset=-20)
+        dim = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.SRCALPHA)
+        dim.fill((8, 9, 12, 92 if live_combat else 198))
+        screen.blit(dim, (0, 0))
+        if not live_combat:
+            self._blit_feathered_hero(screen, "ning_hongye", side="left", height=720, alpha=236, x_offset=-20)
 
         if inv is None:
             inv = PlayerInventory()
 
-        # Right full-height translucent monochrome frosted drawer
+        # Right full-height translucent monochrome frosted drawer (live combat stays visible on left!)
         panel = pygame.Rect(654, 0, WINDOW_WIDTH - 654, WINDOW_HEIGHT)
-        self._draw_frosted_glass(screen, panel, radius=0, tint_top=38, tint_bot=18, dark_wash=108, rim_alpha=120)
+        self._draw_frosted_glass(screen, panel, radius=0, tint_top=38, tint_bot=18, dark_wash=108 if live_combat else 124, rim_alpha=120)
         lx, rx = panel.x + 42, panel.right - 42
 
-        self._draw_underline_title(screen, "行囊", lx, 44, size=50, rule_w=48)
-        self._txt(screen, f"第 {tower_floor} 层", 16, SILVER, (lx + 124, 72), "midleft", "ui")
-        self._draw_keycap(screen, "Tab", (rx - 22, 68), "center", size=14, min_w=48)
-        tab_hit = pygame.Rect(rx - 50, 48, 56, 40)
+        self._draw_underline_title(screen, "行囊", lx, 34, size=46, rule_w=48)
+        fl_txt = f"第 {tower_floor} 层" + (" · 战斗实时中" if live_combat else "")
+        self._txt(screen, fl_txt, 14, (255, 206, 152) if live_combat else SILVER, (lx + 118, 60), "midleft", "ui", live_combat)
+        self._draw_keycap(screen, "Tab", (rx - 22, 58), "center", size=14, min_w=48)
+        tab_hit = pygame.Rect(rx - 50, 38, 56, 40)
         self._buttons.append((tab_hit, "resume", {}))
 
+        # Compact Armor status strip
+        arm_rar = inv.armor_rarity or "white"
+        ars = get_rarity_spec(arm_rar if arm_rar != "none" else "white")
+        amax = armor_max if armor_max > 0 else get_armor_max(arm_rar)
+        acur = armor_cur if armor_max > 0 else amax
+        arm_r = pygame.Rect(lx, 96, rx - lx, 30)
+        pygame.draw.rect(screen, (20, 22, 28, 220), arm_r, border_radius=8)
+        pygame.draw.rect(screen, ars.color, arm_r, 1, border_radius=8)
+        self._draw_diamond(screen, (arm_r.x + 16, arm_r.centery), 6, color=ars.color, filled=True)
+        self._txt(screen, f"{ars.label_cn}品护甲  {int(acur)}/{int(amax)}", 13, WHITE, (arm_r.x + 30, arm_r.centery), "midleft", "ui", True)
+        if amax > 0:
+            ab = pygame.Rect(arm_r.right - 220, arm_r.centery - 4, 204, 8)
+            pygame.draw.rect(screen, (42, 46, 56), ab, border_radius=4)
+            pygame.draw.rect(screen, ars.color, (ab.x, ab.y, int(ab.w * min(1.0, max(0.0, acur / amax))), ab.h), border_radius=4)
+
         # Top 2 Equipped Weapon Slots (clean blended art cards!)
-        sy = 128
+        sy = 138
         for s_idx in (0, 1):
-            sr = pygame.Rect(lx, sy, rx - lx, 96)
+            sr = pygame.Rect(lx, sy, rx - lx, 90)
             item = inv.slots[s_idx]
             active = inv.active_slot == s_idx
-            self._draw_weapon_card_art(screen, item.weapon_id if item else "hengdao", sr, art_w=192, radius=10) if item else None
+            self._draw_weapon_card_art(screen, item.weapon_id if item else "hengdao", sr, art_w=186, radius=10) if item else None
             if item is not None:
                 rs = get_rarity_spec(item.rarity)
                 ws = get_weapon_spec(item.weapon_id)
                 self._buttons.append((pygame.Rect(sr.x, sr.y, sr.w - 86, sr.h), "bag_swap_slot" if not active else "noop_locked", {"slot_idx": s_idx}))
-                self._txt(screen, ws.name, 30, WHITE, (sr.x + 206, sr.y + 20), "topleft", "brush", True, shadow=True)
-                self._draw_diamond(screen, (sr.x + 214, sr.y + 66), 6, color=rs.color, filled=True)
-                self._txt(screen, f"{rs.label_cn}品", 14, SILVER, (sr.x + 228, sr.y + 66), "midleft", "ui")
+                self._txt(screen, ws.name, 28, WHITE, (sr.x + 200, sr.y + 18), "topleft", "brush", True, shadow=True)
+                self._draw_diamond(screen, (sr.x + 208, sr.y + 62), 6, color=rs.color, filled=True)
+                self._txt(screen, f"{rs.label_cn}品", 14, SILVER, (sr.x + 222, sr.y + 62), "midleft", "ui")
                 if active:
-                    self._draw_check(screen, (sr.right - 26, sr.y + 26), size=8)
-                drop_r = pygame.Rect(sr.right - 56, sr.bottom - 34, 48, 26)
+                    self._draw_check(screen, (sr.right - 26, sr.y + 24), size=8)
+                drop_r = pygame.Rect(sr.right - 56, sr.bottom - 32, 48, 24)
                 self._buttons.append((drop_r, "bag_drop_slot", {"slot_idx": s_idx}))
-                self._txt(screen, "丢弃", 14, WHITE if drop_r.collidepoint(self._mouse_pos) else MUTED, drop_r.center, "center", "ui")
+                self._txt(screen, "丢弃", 13, WHITE if drop_r.collidepoint(self._mouse_pos) else MUTED, drop_r.center, "center", "ui")
             else:
                 self._txt(screen, f"[{s_idx + 1}] 空", 18, MUTED, sr.center, "center", "ui")
             pygame.draw.line(screen, WHITE if active else (112, 114, 122), (sr.x, sr.bottom + 8), (sr.right, sr.bottom + 8), 2 if active else 1)
-            sy += 116
+            sy += 110
 
-        # Middle Toggle Header: 备用兵刃 X/8  |  魂玉 X/6
-        t_y = 368
-        w_tab_r = pygame.Rect(lx, t_y - 4, 168, 30)
-        j_tab_r = pygame.Rect(lx + 186, t_y - 4, 152, 30)
+        # Middle Toggle Header: 行囊 X/8 (weapons + consumable stacks!)  |  魂玉 X/6
+        t_y = 364
+        w_tab_r = pygame.Rect(lx, t_y - 4, 196, 30)
+        j_tab_r = pygame.Rect(lx + 210, t_y - 4, 152, 30)
         self._buttons.append((w_tab_r, "bag_toggle_jades", {}))
         self._buttons.append((j_tab_r, "bag_toggle_jades", {}))
-        self._txt(screen, f"备用兵刃  {len(inv.bag)}/{MAX_BAG_WEAPONS}", 15, WHITE if not self._bag_show_jades else MUTED, (lx, t_y + 10), "midleft", "ui", not self._bag_show_jades)
-        self._txt(screen, f"魂玉  {len(inv.equipped_jades)}/{MAX_EQUIPPED_SOULJADES}", 15, WHITE if self._bag_show_jades else MUTED, (lx + 190, t_y + 10), "midleft", "ui", self._bag_show_jades)
+        self._txt(screen, f"行囊格  {inv.used_bag_slots}/{MAX_BAG_WEAPONS}", 15, WHITE if not self._bag_show_jades else MUTED, (lx, t_y + 10), "midleft", "ui", not self._bag_show_jades)
+        self._txt(screen, f"魂玉  {len(inv.equipped_jades)}/{MAX_EQUIPPED_SOULJADES}", 15, WHITE if self._bag_show_jades else MUTED, (lx + 214, t_y + 10), "midleft", "ui", self._bag_show_jades)
 
         if not self._bag_show_jades:
-            # 4x2 Weapon-art reserve grid matching 09-backpack.png!
-            cols, cw, ch, gx, gy = 4, 128, 96, 10, 10
-            sel_i = max(0, min(max(0, len(inv.bag) - 1), self._bag_sel_idx))
+            # 4x2 combined grid: weapons first, then reserve consumable stacks!
+            cols, cw, ch, gx, gy = 4, 128, 94, 10, 10
+            total_cells = len(inv.bag) + len(inv.bag_consumables)
+            sel_i = max(0, min(max(0, total_cells - 1), self._bag_sel_idx))
             for bi in range(8):
                 row, col = divmod(bi, cols)
-                br = pygame.Rect(lx + col * (cw + gx), 408 + row * (ch + gy), cw, ch)
+                br = pygame.Rect(lx + col * (cw + gx), 402 + row * (ch + gy), cw, ch)
                 pygame.draw.rect(screen, (64, 66, 74), br, 1, border_radius=8)
                 if bi < len(inv.bag):
                     it = inv.bag[bi]
@@ -1470,19 +1525,41 @@ class GameScreens:
                         pygame.draw.rect(screen, WHITE, br, 2, border_radius=8)
                     self._txt(screen, ws.name, 16, WHITE, (br.x + 10, br.bottom - 18), "midleft", "brush", True, shadow=True)
                     self._draw_diamond(screen, (br.right - 16, br.bottom - 18), 5, color=rs.color, filled=True)
-            # Clean single action bar for the currently selected bag weapon!
-            if inv.bag:
-                ay = 614
-                self._draw_white_pill_btn(screen, pygame.Rect(lx, ay, 118, 32), "装主位[1]", "bag_equip", {"bag_idx": sel_i, "slot_idx": 0}, font_size=14)
-                self._draw_white_pill_btn(screen, pygame.Rect(lx + 128, ay, 118, 32), "装副位[2]", "bag_equip", {"bag_idx": sel_i, "slot_idx": 1}, font_size=14)
-                dr = pygame.Rect(lx + 260, ay, 82, 32)
-                self._buttons.append((dr, "bag_drop", {"bag_idx": sel_i}))
-                self._txt(screen, "丢弃", 14, WHITE if dr.collidepoint(self._mouse_pos) else SILVER, dr.center, "center", "ui")
+                elif bi < total_cells:
+                    ci = bi - len(inv.bag)
+                    st = inv.bag_consumables[ci]
+                    kind = str(st.get("kind", "heal"))
+                    cnt = int(st.get("count", 1) or 1)
+                    lbl = CONSUMABLE_LABELS.get(kind, kind)
+                    ccol = C["heal_jade"] if kind == "heal" else (C["grapple_cyan"] if kind == "grapple" else C["blue_focus"])
+                    pygame.draw.rect(screen, (26, 30, 38, 224), br.inflate(-2, -2), border_radius=7)
+                    self._buttons.append((br, "bag_sel", {"idx": bi}))
+                    if bi == sel_i:
+                        pygame.draw.rect(screen, WHITE, br, 2, border_radius=8)
+                    self._draw_diamond(screen, (br.centerx, br.centery - 12), 11, color=ccol, filled=True)
+                    self._txt(screen, lbl, 13, WHITE, (br.centerx, br.centery + 12), "center", "ui", True)
+                    self._txt(screen, f"×{cnt}", 12, ccol, (br.right - 10, br.y + 14), "topright", "ui", True)
+            if total_cells > 0:
+                ay = 604
+                if sel_i < len(inv.bag):
+                    self._draw_white_pill_btn(screen, pygame.Rect(lx, ay, 118, 32), "装主位[1]", "bag_equip", {"bag_idx": sel_i, "slot_idx": 0}, font_size=14)
+                    self._draw_white_pill_btn(screen, pygame.Rect(lx + 128, ay, 118, 32), "装副位[2]", "bag_equip", {"bag_idx": sel_i, "slot_idx": 1}, font_size=14)
+                    dr = pygame.Rect(lx + 260, ay, 82, 32)
+                    self._buttons.append((dr, "bag_drop", {"bag_idx": sel_i}))
+                    self._txt(screen, "丢弃", 14, WHITE if dr.collidepoint(self._mouse_pos) else SILVER, dr.center, "center", "ui")
+                else:
+                    ci = sel_i - len(inv.bag)
+                    self._draw_white_pill_btn(screen, pygame.Rect(lx, ay, 152, 32), "补入快捷栏", "bag_use_consumable", {"idx": ci}, font_size=14)
+                    dr = pygame.Rect(lx + 166, ay, 82, 32)
+                    self._buttons.append((dr, "bag_drop_consumable", {"idx": ci}))
+                    self._txt(screen, "丢弃", 14, WHITE if dr.collidepoint(self._mouse_pos) else SILVER, dr.center, "center", "ui")
+            if backpack_notice:
+                self._txt(screen, backpack_notice, 12, (255, 214, 152), (rx, 620), "midright", "ui", True)
         else:
             # Clean 6-slot Souljade loadout + spare list
             for ji in range(MAX_EQUIPPED_SOULJADES):
                 row, col = divmod(ji, 3)
-                jr = pygame.Rect(lx + col * 182, 408 + row * 68, 174, 58)
+                jr = pygame.Rect(lx + col * 182, 404 + row * 68, 174, 58)
                 pygame.draw.rect(screen, (72, 74, 82), jr, 1, border_radius=12)
                 if ji < len(inv.equipped_jades):
                     jid = inv.equipped_jades[ji]
@@ -1497,18 +1574,23 @@ class GameScreens:
                     js = SOULJADE_BY_ID.get(jid)
                     if js is None:
                         continue
-                    sr = pygame.Rect(lx + si * 182, 558, 174, 48)
+                    sr = pygame.Rect(lx + si * 182, 554, 174, 48)
                     self._buttons.append((sr, "jade_equip" if can_eq else "noop_locked", {"jade_id": jid}))
                     pygame.draw.rect(screen, WHITE if can_eq else (88, 90, 98), sr, 1, border_radius=12)
                     self._txt(screen, f"+ {js.name}", 16, WHITE if can_eq else MUTED, sr.center, "center", "ui")
 
-        # Bottom minimal supplies row (09-backpack.png!)
-        pygame.draw.line(screen, (78, 80, 88), (lx, 656), (rx, 656), 1)
+        # Bottom supplies row with explicit caps (09-backpack.png!)
+        pygame.draw.line(screen, (78, 80, 88), (lx, 650), (rx, 650), 1)
         sup_x = lx
-        for lab, cnt in (("凝血丸", heal_charges), ("飞索", grapple_charges)):
-            self._draw_diamond(screen, (sup_x + 8, 686), 8, color=SILVER, filled=False)
-            self._txt(screen, f"{lab} ×{cnt}", 15, WHITE, (sup_x + 24, 686), "midleft", "ui")
-            sup_x += 164
+        for lab, cnt, cap in (
+            ("凝血丸", heal_charges, MAX_HEAL_PILLS),
+            ("飞索", grapple_charges, MAX_GRAPPLE_SPOOLS),
+            ("护甲粉", armor_powders, MAX_ARMOR_POWDERS),
+        ):
+            full = cnt >= cap
+            self._draw_diamond(screen, (sup_x + 8, 682), 7, color=C["ochre_gold"] if full else SILVER, filled=full)
+            self._txt(screen, f"{lab} {cnt}/{cap}" + ("(满)" if full else ""), 14, (255, 214, 152) if full else WHITE, (sup_x + 22, 682), "midleft", "ui", full)
+            sup_x += 178
 
     # ------------------------------------------------------------------
     # 10 LOOT BOX (docs/ui-mockups/10-loot-box.png)
@@ -1530,12 +1612,16 @@ class GameScreens:
         jade_spec: Optional[SouljadeSpec] = ld.get("jade_spec")
         pills = int(ld.get("pills", 1))
         spools = int(ld.get("spools", 2))
+        powders = int(ld.get("armor_powders", 0))
+        armor_rarity = ld.get("armor_rarity")
+        armor_taken = bool(ld.get("armor_taken", False))
+        is_ms = bool(ld.get("is_milestone", False))
         medkit_hp = int(ld.get("medkit_hp", 220))
         xp_gained = int(ld.get("xp_gained", 0))
         bag_full = (
             inventory is not None
             and all(s is not None for s in inventory.slots)
-            and len(inventory.bag) >= MAX_BAG_WEAPONS
+            and inventory.used_bag_slots >= MAX_BAG_WEAPONS
         )
 
         # Oversized dark-blended weapon art filling the left half (10-loot-box.png!)
@@ -1544,8 +1630,8 @@ class GameScreens:
             screen.blit(art, (0, 0))
         self._draw_embers(screen)
 
-        self._draw_underline_title(screen, "首领魂冢", 58, 48, size=50, rule_w=82)
-        self._txt(screen, f"+{xp_gained} XP", 16, SILVER, (62, 128), "topleft", "ui")
+        self._draw_underline_title(screen, "十层大关魂冢" if is_ms else "首领魂冢", 58, 48, size=48, rule_w=82)
+        self._txt(screen, f"+{xp_gained} XP" + (" (2.5×大关加成)" if is_ms else ""), 16, (255, 224, 142) if is_ms else SILVER, (62, 124), "topleft", "ui")
 
         # Bottom-left weapon name + rarity diamond
         rs = get_rarity_spec(w_rar)
@@ -1562,32 +1648,48 @@ class GameScreens:
         screen.blit(rshade, (WINDOW_WIDTH - 620, 0))
         # Right minimalist supply list
         rx0, rx1 = 748, WINDOW_WIDTH - 64
-        self._txt(screen, "补给", 15, SILVER, (rx0, 210), "topleft", "ui")
+        self._txt(screen, "补给与防具", 15, SILVER, (rx0, 146), "topleft", "ui")
         rows: List[Tuple[str, str, Color]] = [
             ("凝血丸", f"+{pills}", SILVER),
             ("飞索线轴", f"+{spools}", SILVER),
+            ("护甲粉末", f"+{powders}", C["blue_focus"]),
             ("返魂药包", f"+{medkit_hp} HP", SILVER),
         ]
+        if armor_rarity:
+            ars = get_rarity_spec(str(armor_rarity))
+            amax = int(get_armor_max(str(armor_rarity)))
+            rows.append((f"{ars.label_cn}品护甲", "已穿戴" if armor_taken else f"甲 {amax}", ars.color))
         if jade_spec is not None:
             rows.append((jade_spec.name, f"{jade_spec.rarity}品魂玉", RARITY_JADE_COL.get(jade_spec.rarity, WHITE)))
-        ry = 256
+        ry = 192
+        row_step = 58 if len(rows) >= 5 else 66
         for rlab, rval, dcol in rows:
-            self._draw_diamond(screen, (rx0 + 10, ry), 10, color=dcol, filled=(dcol != SILVER))
-            self._txt(screen, rlab, 28, WHITE, (rx0 + 38, ry), "midleft", "brush", True, shadow=True)
-            self._txt(screen, rval, 16, SILVER, (rx1, ry), "midright", "ui")
-            pygame.draw.line(screen, (112, 114, 122), (rx0, ry + 36), (rx1, ry + 36), 1)
-            ry += 74
+            self._draw_diamond(screen, (rx0 + 10, ry), 9, color=dcol, filled=(dcol != SILVER))
+            self._txt(screen, rlab, 25, WHITE, (rx0 + 36, ry), "midleft", "brush", True, shadow=True)
+            self._txt(screen, rval, 15, (255, 226, 152) if dcol != SILVER else SILVER, (rx1, ry), "midright", "ui")
+            pygame.draw.line(screen, (112, 114, 122), (rx0, ry + 29), (rx1, ry + 29), 1)
+            ry += row_step
 
-        # Bag-full warning or overflow notice (subtle glass strip, zero tofu!)
+        # Optional one-click armor equip button if armor dropped and not auto-equipped
+        if armor_rarity and not armor_taken:
+            ae_r = pygame.Rect(rx0, max(ry - 8, 480), 146, 32)
+            self._draw_white_pill_btn(screen, ae_r, "穿戴/换甲", "loot_equip_armor", font_size=14)
+
+        # Bag-full warning or overflow notice (loud explicit message — never silent swallow!)
         if overflow_msg or (bag_full and not weapon_taken):
-            msg = overflow_msg or f"【注意】行囊已满 ({MAX_BAG_WEAPONS}/{MAX_BAG_WEAPONS})"
-            wb = pygame.Rect(rx0, 526, rx1 - rx0, 42)
-            self._draw_frosted_glass(screen, wb, radius=14, tint_top=44, dark_wash=135, rim_alpha=180)
-            self._txt(screen, msg, 14, WHITE, (wb.x + 16, wb.centery), "midleft", "ui")
+            msg = overflow_msg or f"【已达上限】行囊已满 ({inventory.used_bag_slots if inventory else MAX_BAG_WEAPONS}/{MAX_BAG_WEAPONS})"
+            wb = pygame.Rect(rx0, 524, rx1 - rx0, 48)
+            pygame.draw.rect(screen, (72, 24, 22, 232), wb, border_radius=10)
+            pygame.draw.rect(screen, C["ochre_gold"], wb, 1, border_radius=10)
+            pad_r = 152 if (bag_full and not weapon_taken) else 44
+            lines = wrap_cjk_text(msg, 12, wb.w - pad_r, "ui", max_lines=2)
+            start_y = wb.centery if len(lines) == 1 else wb.y + 15
+            for li, ln in enumerate(lines):
+                self._txt(screen, ln, 12, (255, 226, 168), (wb.x + 14, start_y + li * 17), "midleft", "ui", False)
             if bag_full and not weapon_taken:
-                sw_r = pygame.Rect(wb.right - 134, wb.y + 7, 124, 28)
+                sw_r = pygame.Rect(wb.right - 134, wb.y + 10, 124, 28)
                 self._buttons.append((sw_r, "loot_swap_weapon", {}))
-                self._txt(screen, "替换当前手持", 14, WHITE, sw_r.center, "center", "ui", True)
+                self._txt(screen, "替换当前手持", 13, WHITE, sw_r.center, "center", "ui", True)
 
         # Bottom-right pure looting CTAs (NO continue/exit button inside Loot Box!)
         take_hit = pygame.Rect(rx0 - 20, 608, 168, 48)

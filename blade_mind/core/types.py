@@ -321,6 +321,10 @@ class FighterSnapshot:
     weapon_rarity: str = "white"
     active_slot: int = 0
     attack_variant: str = "h"
+    # v7.0 Naraka 6-tier armor shield (0.0 in classic Duel / RL so obs unchanged!)
+    armor: float = 0.0
+    max_armor: float = 0.0
+    armor_rarity: str = "none"
 
 
 @dataclass(frozen=True)
@@ -487,3 +491,8 @@ class TelemetrySnapshot:
     equipped_jade_ids: Tuple[str, ...] = ()
     tower_next_floor: int = 1
     tower_last_status: str = "new"
+    # v7.0 Armor, consumables cap warnings, backtrack floor & milestone telemetry
+    armor_powders: int = 0
+    tower_min_backtrack_floor: int = 1
+    tower_is_milestone: bool = False
+    tower_notice_msg: str = ""

@@ -24,6 +24,19 @@ from blade_mind.core.world_map import NUM_FLOORS
 
 MAX_BAG_WEAPONS: int = 8
 MAX_EQUIPPED_SOULJADES: int = 6
+MAX_HEAL_PILLS: int = 6
+MAX_GRAPPLE_SPOOLS: int = 8
+MAX_ARMOR_POWDERS: int = 4
+BAG_CONSUMABLE_STACK_CAPS: Dict[str, int] = {
+    "heal": MAX_HEAL_PILLS,
+    "grapple": MAX_GRAPPLE_SPOOLS,
+    "armor_powder": MAX_ARMOR_POWDERS,
+}
+CONSUMABLE_LABELS: Dict[str, str] = {
+    "heal": "凝血丸",
+    "grapple": "飞索线轴",
+    "armor_powder": "护甲粉末",
+}
 
 
 @dataclass
@@ -48,6 +61,9 @@ class PlayerInventory:
     bag: List[WeaponItem] = field(default_factory=list)
     heal_pills: int = 2
     grapple_spools: int = 3
+    armor_rarity: str = "white"
+    armor_powders: int = 2
+    bag_consumables: List[Dict[str, object]] = field(default_factory=list)
     equipped_jades: List[str] = field(default_factory=list)
     spare_jades: List[str] = field(default_factory=list)
 
@@ -62,9 +78,111 @@ class PlayerInventory:
         self.bag = []
         self.heal_pills = 2
         self.grapple_spools = 3
+        self.armor_rarity = "white"
+        self.armor_powders = 2
+        self.bag_consumables = []
         if not keep_jades:
             self.equipped_jades = []
             self.spare_jades = []
+
+    @property
+    def used_bag_slots(self) -> int:
+        return len(self.bag) + len(self.bag_consumables)
+
+    @property
+    def free_bag_slots(self) -> int:
+        return max(0, MAX_BAG_WEAPONS - self.used_bag_slots)
+
+    def get_quick_cap(self, kind: str) -> int:
+        return int(BAG_CONSUMABLE_STACK_CAPS.get(kind, 6))
+
+    def get_quick_count(self, kind: str) -> int:
+        if kind == "heal":
+            return int(self.heal_pills)
+        if kind == "grapple":
+            return int(self.grapple_spools)
+        if kind == "armor_powder":
+            return int(self.armor_powders)
+        return 0
+
+    def set_quick_count(self, kind: str, val: int) -> None:
+        cap = self.get_quick_cap(kind)
+        clamped = max(0, min(cap, int(val)))
+        if kind == "heal":
+            self.heal_pills = clamped
+        elif kind == "grapple":
+            self.grapple_spools = clamped
+        elif kind == "armor_powder":
+            self.armor_powders = clamped
+
+    def add_consumable(self, kind: str, amount: int) -> Tuple[int, int, str]:
+        """Add consumables to quick slot up to cap, overflow into reserve bag stacks, else warn loudly!
+
+        Returns (added_to_quick, added_to_bag, overflow_warning_msg).
+        """
+        amt = max(0, int(amount))
+        if amt <= 0 or kind not in BAG_CONSUMABLE_STACK_CAPS:
+            return (0, 0, "")
+        label = CONSUMABLE_LABELS.get(kind, kind)
+        cap = self.get_quick_cap(kind)
+        cur = self.get_quick_count(kind)
+        to_quick = min(amt, max(0, cap - cur))
+        self.set_quick_count(kind, cur + to_quick)
+        rem = amt - to_quick
+        to_bag = 0
+        if rem > 0:
+            # First top up existing stacks in the reserve bag
+            for st in self.bag_consumables:
+                if rem <= 0:
+                    break
+                if str(st.get("kind", "")) == kind:
+                    sc = int(st.get("count", 0) or 0)
+                    space = max(0, cap - sc)
+                    if space > 0:
+                        put = min(rem, space)
+                        st["count"] = sc + put
+                        rem -= put
+                        to_bag += put
+            # Then allocate new reserve bag slots up to MAX_BAG_WEAPONS total
+            while rem > 0 and self.used_bag_slots < MAX_BAG_WEAPONS:
+                put = min(rem, cap)
+                self.bag_consumables.append({"kind": kind, "count": put})
+                rem -= put
+                to_bag += put
+        warn = ""
+        if rem > 0:
+            warn = (
+                f"【已达上限】{label} +{rem} 无法拾取"
+                f"（快捷 {cap}/{cap}，行囊 {self.used_bag_slots}/{MAX_BAG_WEAPONS} 已满），已留在地面！"
+            )
+        return (to_quick, to_bag, warn)
+
+    def move_bag_consumable_to_quick(self, idx: int) -> Tuple[str, int, str]:
+        """Move items from a reserve bag consumable stack into quick slot if space exists."""
+        if not (0 <= idx < len(self.bag_consumables)):
+            return ("", 0, "")
+        st = self.bag_consumables[idx]
+        kind = str(st.get("kind", ""))
+        cnt = int(st.get("count", 0) or 0)
+        cap = self.get_quick_cap(kind)
+        cur = self.get_quick_count(kind)
+        space = max(0, cap - cur)
+        label = CONSUMABLE_LABELS.get(kind, kind)
+        if space <= 0:
+            return (kind, 0, f"快捷栏{label}已满 ({cur}/{cap})！")
+        moved = min(cnt, space)
+        self.set_quick_count(kind, cur + moved)
+        left = cnt - moved
+        if left <= 0:
+            self.bag_consumables.pop(idx)
+        else:
+            st["count"] = left
+        return (kind, moved, f"已补入 {label} ×{moved} 至快捷栏")
+
+    def drop_consumable_from_bag(self, idx: int) -> Optional[Dict[str, object]]:
+        if 0 <= idx < len(self.bag_consumables):
+            return self.bag_consumables.pop(idx)
+        return None
 
     @property
     def all_jades(self) -> List[str]:
@@ -120,6 +238,13 @@ class PlayerInventory:
             "bag": [{"weapon_id": w.weapon_id, "rarity": w.rarity} for w in self.bag],
             "heal_pills": self.heal_pills,
             "grapple_spools": self.grapple_spools,
+            "armor_rarity": self.armor_rarity,
+            "armor_powders": self.armor_powders,
+            "bag_consumables": [
+                {"kind": str(c.get("kind", "")), "count": max(1, int(c.get("count", 1) or 1))}
+                for c in self.bag_consumables
+                if isinstance(c, dict) and str(c.get("kind", "")) in BAG_CONSUMABLE_STACK_CAPS
+            ],
             "equipped_jades": list(self.equipped_jades[:MAX_EQUIPPED_SOULJADES]),
             "spare_jades": list(self.spare_jades),
         }
@@ -148,8 +273,20 @@ class PlayerInventory:
                 for e in raw_bag[:MAX_BAG_WEAPONS]
                 if isinstance(e, dict) and e.get("weapon_id")
             ]
-        inv.heal_pills = max(0, int(data.get("heal_pills", 2) or 0))
-        inv.grapple_spools = max(0, int(data.get("grapple_spools", 3) or 0))
+        inv.heal_pills = max(0, min(MAX_HEAL_PILLS, int(data.get("heal_pills", 2) or 0)))
+        inv.grapple_spools = max(0, min(MAX_GRAPPLE_SPOOLS, int(data.get("grapple_spools", 3) or 0)))
+        inv.armor_rarity = str(data.get("armor_rarity", "white") or "white")
+        inv.armor_powders = max(0, min(MAX_ARMOR_POWDERS, int(data.get("armor_powders", 2) or 0)))
+        raw_bc = data.get("bag_consumables")
+        if isinstance(raw_bc, list):
+            for entry in raw_bc:
+                if len(inv.bag) + len(inv.bag_consumables) >= MAX_BAG_WEAPONS:
+                    break
+                if isinstance(entry, dict) and str(entry.get("kind", "")) in BAG_CONSUMABLE_STACK_CAPS:
+                    kind = str(entry["kind"])
+                    cap = BAG_CONSUMABLE_STACK_CAPS[kind]
+                    cnt = max(1, min(cap, int(entry.get("count", 1) or 1)))
+                    inv.bag_consumables.append({"kind": kind, "count": cnt})
         raw_eq = data.get("equipped_jades")
         if isinstance(raw_eq, list):
             inv.equipped_jades = [str(j) for j in raw_eq[:MAX_EQUIPPED_SOULJADES] if j]
@@ -164,7 +301,7 @@ class PlayerInventory:
 
     @property
     def total_items(self) -> int:
-        cnt = sum(1 for s in self.slots if s is not None) + len(self.bag)
+        cnt = sum(1 for s in self.slots if s is not None) + self.used_bag_slots
         return cnt
 
     def add_weapon(self, weapon_id: str, rarity: str = "white", auto_equip_empty: bool = True) -> str:
@@ -175,7 +312,7 @@ class PlayerInventory:
                 if self.slots[idx] is None:
                     self.slots[idx] = item
                     return f"slot_{idx}"
-        if len(self.bag) < MAX_BAG_WEAPONS:
+        if self.used_bag_slots < MAX_BAG_WEAPONS:
             self.bag.append(item)
             return "bag"
         return "full"
@@ -226,6 +363,7 @@ class TowerBossSpec:
     vision_range: float
     affix_label: str = ""
     req_level: int = 1
+    is_milestone: bool = False
 
 
 _BOSS_TEMPLATES: Tuple[Tuple[str, str, str, str, str, float], ...] = (
@@ -295,6 +433,19 @@ def build_tower_floor_boss(
     if cycle > 0:
         name = f"{name}·{cycle + 1}重"
 
+    is_milestone = (fl % 10 == 0)
+    if is_milestone:
+        base_hp *= 1.16
+        base_aegis *= 1.18
+        dmg_mult *= 1.06
+        affix_label = f"十层大关 · {affix_label}" if affix_label else "十层大关 · 丰厚重宝"
+        if rarity in ("white", "green", "blue"):
+            rarity = "purple"
+        elif rarity == "purple":
+            rarity = "gold"
+        elif rarity == "gold":
+            rarity = "red"
+
     return TowerBossSpec(
         tower_floor=fl,
         theme_floor_id=theme_id,
@@ -310,14 +461,37 @@ def build_tower_floor_boss(
         vision_range=min(500.0, vis + cycle * 15.0),
         affix_label=affix_label,
         req_level=req_level,
+        is_milestone=is_milestone,
     )
 
 
 def roll_boss_loot(tower_floor: int, rng: Optional[random.Random] = None) -> Tuple[str, str, int, int]:
     """Return (drop_weapon_id, drop_rarity, heal_pills, grapple_spools) after Boss defeat."""
     rr = rng or random
+    is_ms = (max(1, int(tower_floor)) % 10 == 0)
     w_id = rr.choice(WEAPON_CATALOG).weapon_id
-    rar = roll_tower_rarity(tower_floor, rr)
-    pills = 1 if rr.random() < 0.72 else 2
-    spools = 2 if rr.random() < 0.75 else 3
+    rar = roll_tower_rarity(tower_floor, rr, is_milestone=is_ms)
+    if is_ms:
+        pills = 2 if rr.random() < 0.70 else 3
+        spools = 3
+    else:
+        pills = 1 if rr.random() < 0.72 else 2
+        spools = 2 if rr.random() < 0.75 else 3
     return (w_id, rar, pills, spools)
+
+
+def roll_boss_extra_loot(tower_floor: int, rng: Optional[random.Random] = None) -> Dict[str, object]:
+    """Return v7.0 extra drops: armor_rarity (guaranteed on milestone 10/20/30!), powders & XP mult."""
+    rr = rng or random
+    fl = max(1, int(tower_floor))
+    is_ms = (fl % 10 == 0)
+    armor_rarity: Optional[str] = None
+    if is_ms or rr.random() < 0.45:
+        armor_rarity = roll_tower_rarity(fl, rr, is_milestone=is_ms)
+    powders = 2 if (is_ms or rr.random() < 0.35) else 1
+    return {
+        "armor_rarity": armor_rarity,
+        "armor_powders": powders,
+        "is_milestone": is_ms,
+        "xp_mult": 2.5 if is_ms else 1.0,
+    }

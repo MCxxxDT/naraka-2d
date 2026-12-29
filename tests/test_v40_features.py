@@ -119,7 +119,8 @@ def test_six_tier_weapon_rarity_and_boss_vision_cross_floor_isolation() -> None:
     assert dmg_mults == sorted(dmg_mults) and dmg_mults[-1] > 1.45
     assert "红" not in get_weapon_display_name("spear", "red")  # Uses authentic tier label 仙·长枪
     assert "仙·长枪" == get_weapon_display_name("spear", "red")
-    assert roll_tower_rarity(15) in ("gold", "red")
+    assert roll_tower_rarity(15) in ("blue", "purple", "gold", "red")
+    assert roll_tower_rarity(20, is_milestone=True) in ("purple", "gold", "red")
 
     # Boss vision range blocks omniscient chase beyond vision_range (430px)
     eng = CombatEngine(seed=704)

@@ -113,6 +113,10 @@ class Fighter:
         self.weapon_rarity: str = DEFAULT_RARITY_ID
         self.active_slot: int = 0
         self.attack_variant: str = "h"
+        # v7.0 Naraka 6-tier armor shield (0.0 in classic Duel / RL so obs unchanged!)
+        self.armor: float = 0.0
+        self.max_armor: float = 0.0
+        self.armor_rarity: str = "none"
 
         self.parry_active: bool = False
         self.parry_recovery: bool = False
@@ -174,6 +178,9 @@ class Fighter:
         self.weapon_rarity = weapon_rarity or DEFAULT_RARITY_ID
         self.active_slot = int(active_slot)
         self.attack_variant = "h"
+        self.armor = 0.0
+        self.max_armor = 0.0
+        self.armor_rarity = "none"
         self.base_dmg_mult = float(base_dmg_mult)
         self.chill_ticks = 0
         self.burn_ticks = 0
@@ -321,12 +328,18 @@ class Fighter:
         mult = 1.50 if self.has_jade("fentian") else 1.0
         self.rage = min(self.max_rage, self.rage + max(0.0, amount * mult))
 
-    def apply_damage(self, amount: float) -> float:
-        if amount <= 0.0 or self.hp <= 0.0:
+    def apply_damage(self, amount: float, pierce_armor: bool = False) -> float:
+        if amount <= 0.0 or (self.hp <= 0.0 and self.armor <= 0.0):
             return 0.0
+        rem = float(amount)
+        absorbed = 0.0
+        if (not pierce_armor) and self.armor > 0.0:
+            absorbed = min(self.armor, rem)
+            self.armor = max(0.0, self.armor - absorbed)
+            rem -= absorbed
         prev = self.hp
-        self.hp = max(0.0, self.hp - amount)
-        return prev - self.hp
+        self.hp = max(0.0, self.hp - rem)
+        return absorbed + (prev - self.hp)
 
     def heal(self, amount: float) -> float:
         if amount <= 0.0 or self.hp <= 0.0:
@@ -499,4 +512,7 @@ class Fighter:
             weapon_rarity=self.weapon_rarity,
             active_slot=self.active_slot,
             attack_variant=self.attack_variant,
+            armor=self.armor,
+            max_armor=self.max_armor,
+            armor_rarity=self.armor_rarity,
         )

@@ -41,9 +41,9 @@ def test_parry_disarm_removes_weapon_from_inventory(tmp_path: Path) -> None:
     app.start_tower_mode(start_floor=1, keep_inventory=False)
     assert app.inventory.slots[0] is not None
     f0, f1 = app.engine.fighters
-    f0.x, f0.y = 480.0, 360.0
+    f0.x, f0.y = 480.0, 220.0
     f0.facing = 0.0
-    f1.x, f1.y = 555.0, 360.0
+    f1.x, f1.y = 555.0, 220.0
     f1.facing = 3.14159
 
     # P0 charges past tier 1 and P1 parries P0 -> P0 disarmed & weapon removed from inventory slot!

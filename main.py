@@ -36,13 +36,20 @@ from blade_mind.core.types import (
     CoachReview,
     CombatEvent,
     EventType,
+    FighterState,
     GameMode,
     MatchSummary,
     ScreenState,
     TelemetrySnapshot,
 )
-from blade_mind.core.tower_maps import TowerMapShuffleBag, TowerMapVariant
-from blade_mind.core.weapons import DEFAULT_WEAPON_ID, get_weapon_display_name, get_weapon_spec
+from blade_mind.core.tower_maps import TowerMapVariant, get_tower_map_for_floor
+from blade_mind.core.weapons import (
+    DEFAULT_WEAPON_ID,
+    RARITY_CATALOG,
+    get_armor_max,
+    get_weapon_display_name,
+    get_weapon_spec,
+)
 from blade_mind.core.world_map import NUM_FLOORS, get_floor_layout
 from blade_mind.engine import (
     CombatEngine,
@@ -54,7 +61,16 @@ from blade_mind.engine import (
     roll_boss_loot,
 )
 from blade_mind.engine.showdown import SHOWDOWN_STAGES
-from blade_mind.engine.tower import MAX_EQUIPPED_SOULJADES
+from blade_mind.engine.tower import (
+    CONSUMABLE_LABELS,
+    MAX_ARMOR_POWDERS,
+    MAX_EQUIPPED_SOULJADES,
+    MAX_GRAPPLE_SPOOLS,
+    MAX_HEAL_PILLS,
+    roll_boss_extra_loot,
+)
+
+_RARITY_RANK: Dict[str, int] = {r.rarity_id: i for i, r in enumerate(RARITY_CATALOG)}
 
 AI_MODE_LABELS: Dict[AIMode, str] = {
     AIMode.RULE_FSM: "传统规则 FSM (200ms)",
@@ -96,16 +112,23 @@ class GameApp:
             os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
         pygame.init()
-        self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+        self.headless = headless
+        self._is_fullscreen: bool = False
         if not headless:
-            pygame.display.set_caption("永劫无间2D · BLADE-MIND v6.0  (200ms 公平武侠博弈 AI)")
+            try:
+                self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.FULLSCREEN | pygame.SCALED)
+                self._is_fullscreen = True
+            except pygame.error:
+                self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+            pygame.display.set_caption("永劫无间2D · BLADE-MIND v7.0  (200ms 公平武侠博弈 AI)")
             try:
                 pygame.key.stop_text_input()
             except pygame.error:
                 pass
+        else:
+            self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
 
         self.clock = pygame.time.Clock()
-        self.headless = headless
 
         # Core decoupled subsystems
         self.engine = CombatEngine(seed=seed)
@@ -153,21 +176,33 @@ class GameApp:
         )
         self.tower_mode: bool = False
         self.tower_floor: int = max(1, self.showdown.tower_next_floor)
+        self._tower_frontier_floor: int = max(self.tower_floor, self.showdown.tower_frontier_floor)
+        self._tower_cleared_floors: set[int] = set(self.showdown.tower_cleared_floors)
         self._tower_hp: float = (
             self.showdown.tower_saved_hp
             if self.showdown.tower_saved_hp > 0
             else self.showdown.player_level_max_hp
         )
-        self._tower_heals: int = self.showdown.tower_saved_heals
-        self._tower_grapples: int = self.showdown.tower_saved_grapples
+        self._tower_heals: int = min(MAX_HEAL_PILLS, self.showdown.tower_saved_heals)
+        self._tower_grapples: int = min(MAX_GRAPPLE_SPOOLS, self.showdown.tower_saved_grapples)
+        self._tower_armor_powders: int = min(MAX_ARMOR_POWDERS, self.inventory.armor_powders)
+        init_max_arm = get_armor_max(self.inventory.armor_rarity)
+        self._tower_armor: float = (
+            init_max_arm
+            if self.showdown.tower_saved_armor < 0
+            else min(init_max_arm, self.showdown.tower_saved_armor)
+        )
+        self._tower_entry_snapshot: dict = dict(self.showdown.tower_entry_snapshot or {})
         self._tower_cleared_awaiting_exit: bool = False
         self._tower_loot_data: Optional[Dict[str, object]] = None
         self._tower_loot_drop_id: int = -1
         self._return_to_loot_box: bool = False
         self._portal_target_delta: int = 1
         self._current_tower_boss: Optional[TowerBossSpec] = None
-        self.map_bag: TowerMapShuffleBag = TowerMapShuffleBag(seed=seed or 2026)
         self._current_map_variant: Optional[TowerMapVariant] = None
+        self._tower_notice_msg: str = ""
+        self._tower_notice_ticks: int = 0
+        self._last_grab_state: Optional[bool] = None
         self.engine.on_pickup_weapon = self._handle_weapon_pickup
         self.engine.on_drop_weapon = self._handle_weapon_drop
         self.screens.setup_hero_id = self.player_hero_id
@@ -327,6 +362,137 @@ class GameApp:
         self._arena = self.engine.get_snapshot()
         return True
 
+    @property
+    def _tower_min_backtrack_floor(self) -> int:
+        return max(1, self._tower_frontier_floor - 1)
+
+    def _set_tower_notice(self, msg: str, ticks: int = 210) -> None:
+        self._tower_notice_msg = msg
+        self._tower_notice_ticks = max(0, int(ticks)) if msg else 0
+
+    def _sync_mouse_grab(self) -> None:
+        if self.headless:
+            return
+        want = self.screen_state == ScreenState.IN_GAME
+        if want != self._last_grab_state:
+            self._last_grab_state = want
+            try:
+                pygame.event.set_grab(want)
+            except pygame.error:
+                pass
+
+    def _toggle_fullscreen(self) -> None:
+        if self.headless:
+            self._is_fullscreen = not self._is_fullscreen
+            return
+        try:
+            if self._is_fullscreen:
+                self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
+                self._is_fullscreen = False
+                self._set_tower_notice("已切换为窗口模式 (F11 全屏)", 120)
+            else:
+                self.screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT), pygame.FULLSCREEN | pygame.SCALED)
+                self._is_fullscreen = True
+                self._set_tower_notice("已切换为全屏模式 (F11 窗口)", 120)
+        except pygame.error:
+            pass
+
+    def _sync_quick_supplies_from_fighter(self) -> None:
+        if not self.tower_mode:
+            return
+        f0 = self.engine.fighters[0]
+        self.inventory.heal_pills = max(0, min(MAX_HEAL_PILLS, int(f0.heal_charges)))
+        self.inventory.grapple_spools = max(0, min(MAX_GRAPPLE_SPOOLS, int(f0.grapple_charges)))
+        self._tower_hp = max(1.0, float(f0.hp))
+        self._tower_heals = self.inventory.heal_pills
+        self._tower_grapples = self.inventory.grapple_spools
+        self._tower_armor = max(0.0, float(f0.armor))
+        self._tower_armor_powders = self.inventory.armor_powders
+
+    def _capture_tower_entry_snapshot(self, floor: int) -> dict:
+        snap = {
+            "floor": int(floor),
+            "hp": max(1.0, float(self._tower_hp)),
+            "armor": max(0.0, float(self._tower_armor)),
+            "heals": max(0, min(MAX_HEAL_PILLS, int(self._tower_heals))),
+            "grapples": max(0, min(MAX_GRAPPLE_SPOOLS, int(self._tower_grapples))),
+            "armor_powders": max(0, min(MAX_ARMOR_POWDERS, int(self.inventory.armor_powders))),
+            "inventory": self.inventory.to_dict(),
+        }
+        self._tower_entry_snapshot = snap
+        return snap
+
+    def _restore_tower_entry_snapshot(self, floor: int) -> bool:
+        snap = self._tower_entry_snapshot
+        if not isinstance(snap, dict) or int(snap.get("floor", -1)) != int(floor):
+            return False
+        inv_d = snap.get("inventory")
+        if isinstance(inv_d, dict) and inv_d:
+            self.inventory = PlayerInventory.from_dict(inv_d)
+        self._tower_hp = max(1.0, float(snap.get("hp", self._tower_hp)))
+        max_a = get_armor_max(self.inventory.armor_rarity)
+        self._tower_armor = max(0.0, min(max_a, float(snap.get("armor", max_a))))
+        self._tower_heals = max(0, min(MAX_HEAL_PILLS, int(snap.get("heals", self._tower_heals))))
+        self._tower_grapples = max(0, min(MAX_GRAPPLE_SPOOLS, int(snap.get("grapples", self._tower_grapples))))
+        self._tower_armor_powders = max(0, min(MAX_ARMOR_POWDERS, int(snap.get("armor_powders", self.inventory.armor_powders))))
+        self.inventory.heal_pills = self._tower_heals
+        self.inventory.grapple_spools = self._tower_grapples
+        self.inventory.armor_powders = self._tower_armor_powders
+        return True
+
+    def _apply_armor_to_fighter(self) -> None:
+        f0 = self.engine.fighters[0]
+        ar = self.inventory.armor_rarity or "white"
+        amax = get_armor_max(ar)
+        f0.armor_rarity = ar
+        f0.max_armor = amax
+        f0.armor = max(0.0, min(amax, float(self._tower_armor)))
+
+    def _equip_armor_rarity(self, rarity_id: str) -> str:
+        ar = str(rarity_id or "white")
+        amax = get_armor_max(ar)
+        self.inventory.armor_rarity = ar
+        self._tower_armor = amax
+        self._apply_armor_to_fighter()
+        self._arena = self.engine.get_snapshot()
+        if self.tower_mode:
+            self.showdown.save_tower_checkpoint(
+                next_floor=self.tower_floor,
+                status="cleared" if self._tower_cleared_awaiting_exit else "new",
+                hp=max(1.0, self.engine.fighters[0].hp),
+                heals=self.inventory.heal_pills,
+                grapples=self.inventory.grapple_spools,
+                inventory_dict=self.inventory.to_dict(),
+                frontier_floor=self._tower_frontier_floor,
+                cleared_floors=sorted(self._tower_cleared_floors),
+                armor=self._tower_armor,
+                armor_powders=self.inventory.armor_powders,
+                entry_snapshot=self._tower_entry_snapshot,
+            )
+        return ar
+
+    def _use_armor_powder(self) -> bool:
+        if not self.tower_mode:
+            return False
+        f0 = self.engine.fighters[0]
+        if f0.state == FighterState.KO:
+            return False
+        if self.inventory.armor_powders <= 0:
+            self._set_tower_notice("护甲粉末已耗尽！(0/4)", 150)
+            return False
+        if f0.max_armor <= 0.0 or f0.armor >= f0.max_armor - 0.5:
+            self._set_tower_notice("护甲已满，无需使用粉末！", 120)
+            return False
+        self.inventory.armor_powders -= 1
+        self._tower_armor_powders = self.inventory.armor_powders
+        repaired = min(250.0, f0.max_armor - f0.armor)
+        f0.armor = min(f0.max_armor, f0.armor + repaired)
+        self._tower_armor = f0.armor
+        self._arena = self.engine.get_snapshot()
+        self.sound.play("heal_complete")
+        self._set_tower_notice(f"护甲粉末修复 +{int(repaired)} 甲 (余 {self.inventory.armor_powders}/4)", 135)
+        return True
+
     def start_tower_mode(
         self,
         start_floor: Optional[int] = None,
@@ -337,32 +503,54 @@ class GameApp:
         self.tower_mode = True
         self.spectator_mode = False
         self.slow_motion = self.screens.default_slowmo
+        self._set_tower_notice("", 0)
         if start_floor is not None:
             self.tower_floor = max(1, int(start_floor))
+            self._tower_frontier_floor = self.tower_floor
+            self._tower_cleared_floors = set()
+            self._tower_entry_snapshot = {}
             if not keep_inventory:
                 self.inventory.reset_for_tower(self.player_weapon_id, "white", keep_jades=True)
                 self._tower_hp = self.showdown.player_level_max_hp
                 self._tower_heals = 2
                 self._tower_grapples = 3
+                self._tower_armor_powders = 2
+                self._tower_armor = get_armor_max("white")
+            self.showdown.reset_tower_progress(full_hp=self._tower_hp, start_floor=self.tower_floor)
         elif resume:
             if self.showdown.tower_inventory_data:
                 self.inventory = PlayerInventory.from_dict(self.showdown.tower_inventory_data)
             self.tower_floor = max(1, self.showdown.tower_next_floor)
-            self._tower_hp = (
-                self.showdown.tower_saved_hp
-                if (self.showdown.tower_last_status == "cleared" and self.showdown.tower_saved_hp > 0)
-                else self.showdown.player_level_max_hp
-            )
-            self._tower_heals = max(2, self.showdown.tower_saved_heals) if self.showdown.tower_last_status == "dead" else self.showdown.tower_saved_heals
-            self._tower_grapples = max(3, self.showdown.tower_saved_grapples) if self.showdown.tower_last_status == "dead" else self.showdown.tower_saved_grapples
+            self._tower_frontier_floor = max(self.tower_floor, self.showdown.tower_frontier_floor)
+            self._tower_cleared_floors = set(self.showdown.tower_cleared_floors)
+            self._tower_entry_snapshot = dict(self.showdown.tower_entry_snapshot or {})
+            if self.showdown.tower_last_status == "dead" and self._restore_tower_entry_snapshot(self.tower_floor):
+                # Retry restores exact per-floor entry snapshot (NO free full heal on death!)
+                pass
+            else:
+                self._tower_hp = (
+                    self.showdown.tower_saved_hp
+                    if self.showdown.tower_saved_hp > 0
+                    else self.showdown.player_level_max_hp
+                )
+                self._tower_heals = min(MAX_HEAL_PILLS, self.showdown.tower_saved_heals)
+                self._tower_grapples = min(MAX_GRAPPLE_SPOOLS, self.showdown.tower_saved_grapples)
+                self._tower_armor_powders = min(MAX_ARMOR_POWDERS, self.inventory.armor_powders)
+                amax = get_armor_max(self.inventory.armor_rarity)
+                self._tower_armor = amax if self.showdown.tower_saved_armor < 0 else min(amax, self.showdown.tower_saved_armor)
         else:
             # Fresh Tower run from Floor 1 (preserves Player Level, Best Floor & Souljade collection!)
-            self.showdown.reset_tower_progress(full_hp=self.showdown.player_level_max_hp)
+            self.showdown.reset_tower_progress(full_hp=self.showdown.player_level_max_hp, start_floor=1)
             self.inventory.reset_for_tower(self.player_weapon_id, "white", keep_jades=True)
             self.tower_floor = 1
+            self._tower_frontier_floor = 1
+            self._tower_cleared_floors = set()
+            self._tower_entry_snapshot = {}
             self._tower_hp = self.showdown.player_level_max_hp
             self._tower_heals = 2
             self._tower_grapples = 3
+            self._tower_armor_powders = 2
+            self._tower_armor = get_armor_max("white")
         self.inventory.sync_jades_from_owned(self.showdown.owned_jades)
         self._load_tower_floor()
         self.screen_state = ScreenState.IN_GAME
@@ -371,20 +559,29 @@ class GameApp:
         if not self._tower_loot_data or self._tower_loot_data.get("taken", False):
             return
         self._tower_loot_data["taken"] = True
+        self._sync_quick_supplies_from_fighter()
         w_id = str(self._tower_loot_data.get("weapon_id", DEFAULT_WEAPON_ID))
         w_rar = str(self._tower_loot_data.get("rarity", "white"))
         f0 = self.engine.fighters[0]
+        warnings: List[str] = []
         if not self._tower_loot_data.get("weapon_taken", False):
             self._tower_loot_data["weapon_taken"] = True
             res = self.inventory.add_weapon(w_id, w_rar)
             if res == "full":
-                # NEVER silently delete a dropped weapon when the 8-slot bag is full!
                 lbl = get_weapon_display_name(w_id, w_rar)
                 self.engine.spawn_ground_drop(
                     kind="weapon", floor=f0.floor, x=f0.x + 44.0, y=f0.y,
                     weapon_id=w_id, rarity=w_rar, owner_id=-1, label=lbl,
                 )
-                self._tower_loot_data["overflow_msg"] = f"背包已满，{lbl} 已掉落地面（可 [Tab] 清理后 [E] 拾回）！"
+                warnings.append(f"【已达上限】行囊 {self.inventory.used_bag_slots}/8 已满，{lbl} 已掉落地面！")
+        # Optional armor drop: auto-equip if strictly higher tier
+        arm_drop = self._tower_loot_data.get("armor_rarity")
+        if arm_drop and not self._tower_loot_data.get("armor_taken", False):
+            if _RARITY_RANK.get(str(arm_drop), 0) >= _RARITY_RANK.get(self.inventory.armor_rarity or "white", 0):
+                self._tower_loot_data["armor_taken"] = True
+                self.inventory.armor_rarity = str(arm_drop)
+                self._tower_armor = get_armor_max(str(arm_drop))
+                self._apply_armor_to_fighter()
         jade_spec = self._tower_loot_data.get("jade_spec")
         if jade_spec is not None:
             jid = jade_spec.jade_id
@@ -393,26 +590,50 @@ class GameApp:
             self.inventory.add_jade(jid)
         else:
             self.showdown.grant_bonus_xp(120)
-        f0.heal_charges = min(6, f0.heal_charges + int(self._tower_loot_data.get("pills", 1)))
-        f0.grapple_charges = min(f0.grapple_max_charges + 2, f0.grapple_charges + int(self._tower_loot_data.get("spools", 2)))
+
+        # Consumables respect quick-slot caps, overflow into real bag slots, else warn LOUDLY!
+        dp = int(self._tower_loot_data.get("pills", 1))
+        ds = int(self._tower_loot_data.get("spools", 2))
+        dpwd = int(self._tower_loot_data.get("armor_powders", 0))
+        for kind, amt in (("heal", dp), ("grapple", ds), ("armor_powder", dpwd)):
+            if amt > 0:
+                _tq, _tb, wmsg = self.inventory.add_consumable(kind, amt)
+                if wmsg:
+                    warnings.append(wmsg)
+        if warnings:
+            full_warn = " ".join(warnings)
+            self._tower_loot_data["overflow_msg"] = full_warn
+            self._set_tower_notice(full_warn, 300)
+
+        f0.heal_charges = self.inventory.heal_pills
+        f0.grapple_charges = self.inventory.grapple_spools
         f0.heal(float(self._tower_loot_data.get("medkit_hp", 220)))
         f0.souljades = tuple(self.inventory.equipped_jades[:MAX_EQUIPPED_SOULJADES])
         self._tower_hp = max(1.0, f0.hp)
         self._tower_heals = f0.heal_charges
         self._tower_grapples = f0.grapple_charges
+        self._tower_armor = max(0.0, f0.armor)
+        self._tower_armor_powders = self.inventory.armor_powders
         # Remove the opened loot_box tomb from the floor!
         if self._tower_loot_drop_id >= 0:
             self.engine._ground_drops = [
                 d for d in self.engine._ground_drops if d.drop_id != self._tower_loot_drop_id
             ]
         self._arena = self.engine.get_snapshot()
+        self._tower_cleared_floors.add(self.tower_floor)
+        self._tower_frontier_floor = max(self._tower_frontier_floor, self.tower_floor + 1)
         self.showdown.save_tower_checkpoint(
-            next_floor=self.tower_floor + 1,
+            next_floor=max(self.tower_floor + 1, self._tower_frontier_floor),
             status="cleared",
             hp=self._tower_hp,
             heals=self._tower_heals,
             grapples=self._tower_grapples,
             inventory_dict=self.inventory.to_dict(),
+            frontier_floor=self._tower_frontier_floor,
+            cleared_floors=sorted(self._tower_cleared_floors),
+            armor=self._tower_armor,
+            armor_powders=self._tower_armor_powders,
+            entry_snapshot=self._tower_entry_snapshot,
         )
 
     def _swap_loot_weapon_into_active(self) -> None:
@@ -446,48 +667,75 @@ class GameApp:
     def _save_tower_state_on_exit(self) -> None:
         if not self.tower_mode:
             return
+        self._sync_quick_supplies_from_fighter()
         if self._tower_cleared_awaiting_exit:
             self._claim_tower_loot()
+            self._tower_cleared_floors.add(self.tower_floor)
+            self._tower_frontier_floor = max(self._tower_frontier_floor, self.tower_floor + 1)
             self.showdown.save_tower_checkpoint(
-                next_floor=self.tower_floor + 1,
+                next_floor=max(self.tower_floor + 1, self._tower_frontier_floor),
                 status="cleared",
                 hp=max(1.0, self.engine.fighters[0].hp),
-                heals=self.engine.fighters[0].heal_charges,
-                grapples=self.engine.fighters[0].grapple_charges,
+                heals=self.inventory.heal_pills,
+                grapples=self.inventory.grapple_spools,
                 inventory_dict=self.inventory.to_dict(),
+                frontier_floor=self._tower_frontier_floor,
+                cleared_floors=sorted(self._tower_cleared_floors),
+                armor=self._tower_armor,
+                armor_powders=self.inventory.armor_powders,
+                entry_snapshot=self._tower_entry_snapshot,
             )
         elif self._arena.match_over and self._arena.match_winner != 0:
+            self._restore_tower_entry_snapshot(self.tower_floor)
             self.showdown.save_tower_checkpoint(
                 next_floor=self.tower_floor,
                 status="dead",
-                hp=self.showdown.player_level_max_hp,
-                heals=max(2, self.engine.fighters[0].heal_charges),
-                grapples=max(3, self.engine.fighters[0].grapple_charges),
+                hp=self._tower_hp,
+                heals=self._tower_heals,
+                grapples=self._tower_grapples,
                 inventory_dict=self.inventory.to_dict(),
+                frontier_floor=self._tower_frontier_floor,
+                cleared_floors=sorted(self._tower_cleared_floors),
+                armor=self._tower_armor,
+                armor_powders=self._tower_armor_powders,
+                entry_snapshot=self._tower_entry_snapshot,
             )
         else:
             self.showdown.save_tower_checkpoint(
                 next_floor=self.tower_floor,
                 status="cleared",
                 hp=max(1.0, self.engine.fighters[0].hp),
-                heals=self.engine.fighters[0].heal_charges,
-                grapples=self.engine.fighters[0].grapple_charges,
+                heals=self.inventory.heal_pills,
+                grapples=self.inventory.grapple_spools,
                 inventory_dict=self.inventory.to_dict(),
+                frontier_floor=self._tower_frontier_floor,
+                cleared_floors=sorted(self._tower_cleared_floors),
+                armor=self._tower_armor,
+                armor_powders=self.inventory.armor_powders,
+                entry_snapshot=self._tower_entry_snapshot,
             )
 
     def _load_tower_floor(self) -> None:
         plan = self.boss_trainer.latest_plan
         spec = build_tower_floor_boss(self.tower_floor, counter_plan=plan)
         self._current_tower_boss = spec
-        # Draw a non-repeating pure-2D map variant (decoupled from Boss & difficulty!)
-        mv = self.map_bag.draw()
+        # Fixed deterministic map per floor (same floor ALWAYS gets the exact same layout, traps & Boss!)
+        mv = get_tower_map_for_floor(self.tower_floor)
         self._current_map_variant = mv
         self._start_floor = mv.theme_floor_id
-        self._tower_cleared_awaiting_exit = False
+        already_cleared = self.tower_floor in self._tower_cleared_floors
+        self._tower_cleared_awaiting_exit = already_cleared
         self._tower_loot_data = None
         self._tower_loot_drop_id = -1
         self._current_suppression_gap = 0
         self.inventory.sync_jades_from_owned(self.showdown.owned_jades)
+        self.inventory.heal_pills = max(0, min(MAX_HEAL_PILLS, int(self._tower_heals)))
+        self.inventory.grapple_spools = max(0, min(MAX_GRAPPLE_SPOOLS, int(self._tower_grapples)))
+        self.inventory.armor_powders = max(0, min(MAX_ARMOR_POWDERS, int(self._tower_armor_powders)))
+        # Save exact entry snapshot ONLY when entering a live uncleared floor (for honest retry!)
+        if not already_cleared:
+            if int(self._tower_entry_snapshot.get("floor", -1)) != self.tower_floor:
+                self._capture_tower_entry_snapshot(self.tower_floor)
         if spec.ai_preset == "ppo":
             self.ai_mode = AIMode.FAIR_200MS_PPO
             self._custom_opponent = None
@@ -516,7 +764,7 @@ class GameApp:
             p1_souljades=self.inventory.equipped_jades[:MAX_EQUIPPED_SOULJADES],
             boss_aegis=spec.boss_aegis,
             boss_hp=spec.boss_hp,
-            max_unlocked_floor=mv.theme_floor_id,  # Portal opens after Boss defeated!
+            max_unlocked_floor=min(NUM_FLOORS - 1, mv.theme_floor_id + 1) if already_cleared else mv.theme_floor_id,
             p1_hero=self.player_hero_id,
             p1_weapon=p1_w,
             p1_weapon_rarity=p1_r,
@@ -533,11 +781,22 @@ class GameApp:
             require_interact_for_portal=True,
         )
         self.engine.set_tower_terrain(mv.waters, mv.hazards)
+        self._apply_armor_to_fighter()
+        if already_cleared:
+            # Cleared Boss stays dead when backtracking 1 floor!
+            b = self.engine.fighters[1]
+            b.hp = 0.0
+            b.aegis = 0.0
+            b.state = FighterState.KO
+            self.engine.match_over = True
+            self.engine.match_winner = 0
+            self.engine.loot_phase = True
+        self._arena = self.engine.get_snapshot()
         self._round_pause_ticks = 0
         self._stage_clear_delay = 0
-        self._defeat_xp_awarded = False
-        self._ready_ticks = 0 if self.headless else ROUND_READY_GRACE_TICKS
-        self._review_requested_for_match = False
+        self._defeat_xp_awarded = already_cleared
+        self._ready_ticks = 0 if (self.headless or already_cleared) else ROUND_READY_GRACE_TICKS
+        self._review_requested_for_match = already_cleared
         self._latest_review = None
         self._sim_accumulator = 0.0
         self._reset_agents_for_round()
@@ -689,6 +948,9 @@ class GameApp:
     def restart_match(self) -> None:
         if self.game_mode == GameMode.SHOWDOWN_PVE:
             if self.tower_mode:
+                # Retry restores exact per-floor entry snapshot (no free full heal on retry!)
+                if self.tower_floor not in self._tower_cleared_floors:
+                    self._restore_tower_entry_snapshot(self.tower_floor)
                 self._load_tower_floor()
                 return
             is_final_clear = (
@@ -887,6 +1149,10 @@ class GameApp:
             equipped_jade_ids=tuple(self.inventory.equipped_jades[:MAX_EQUIPPED_SOULJADES]),
             tower_next_floor=self.showdown.tower_next_floor,
             tower_last_status=self.showdown.tower_last_status,
+            armor_powders=self.inventory.armor_powders if self.tower_mode else 0,
+            tower_min_backtrack_floor=self._tower_min_backtrack_floor if self.tower_mode else 1,
+            tower_is_milestone=bool(self.tower_mode and self._current_tower_boss is not None and self._current_tower_boss.is_milestone),
+            tower_notice_msg=self._tower_notice_msg if self._tower_notice_ticks > 0 else "",
         )
 
     # ------------------------------------------------------------------
@@ -928,12 +1194,21 @@ class GameApp:
                 self.screen_state = ScreenState.SHOWDOWN_HUB
         elif act_name == "start_tower_resume":
             self.start_tower_mode(resume=True)
+        elif act_name == "start_tower_safe":
+            safe_fl = max(1, int(payload.get("floor", self.showdown.safe_restart_floor()[0])))
+            self.start_tower_mode(start_floor=safe_fl, keep_inventory=False, resume=False)
         elif act_name == "start_tower_fresh":
             self.start_tower_mode(resume=False)
         elif act_name == "start_tower":
             self.start_tower_mode(start_floor=max(1, int(payload.get("floor", 1))), resume=False)
         elif act_name == "loot_take_all":
             self._claim_tower_loot()
+        elif act_name == "loot_equip_armor":
+            if self._tower_loot_data and self._tower_loot_data.get("armor_rarity") and not self._tower_loot_data.get("armor_taken", False):
+                ar = str(self._tower_loot_data["armor_rarity"])
+                self._tower_loot_data["armor_taken"] = True
+                self._equip_armor_rarity(ar)
+                self._set_tower_notice(f"已穿戴 {ar} 品护甲，护甲已满！", 150)
         elif act_name == "loot_swap_weapon":
             self._swap_loot_weapon_into_active()
         elif act_name == "loot_open_bag":
@@ -945,6 +1220,10 @@ class GameApp:
             if delta > 0 and not self._tower_cleared_awaiting_exit:
                 self.screen_state = ScreenState.IN_GAME
                 return
+            if delta < 0 and self.tower_floor <= self._tower_min_backtrack_floor:
+                self._set_tower_notice("最多只可向前回退 1 层！", 150)
+                self.screen_state = ScreenState.IN_GAME
+                return
             target_fl = max(1, self.tower_floor + delta)
             if delta > 0:
                 t_st, _gap, _, _ = self.showdown.check_tower_floor_access(target_fl)
@@ -952,11 +1231,10 @@ class GameApp:
                     self.screen_state = ScreenState.SHOWDOWN_HUB
                     return
             self._claim_tower_loot()
-            f0 = self.engine.fighters[0]
-            self._tower_hp = max(1.0, f0.hp)
-            self._tower_heals = f0.heal_charges
-            self._tower_grapples = f0.grapple_charges
+            self._sync_quick_supplies_from_fighter()
             self.tower_floor = target_fl
+            if delta > 0:
+                self._tower_frontier_floor = max(self._tower_frontier_floor, target_fl)
             self._portal_target_delta = 1
             self._load_tower_floor()
             self.screen_state = ScreenState.IN_GAME
@@ -1030,6 +1308,39 @@ class GameApp:
                 if self.tower_mode:
                     self.showdown.tower_inventory_data = self.inventory.to_dict()
                     self.showdown.save_progress()
+        elif act_name == "bag_use_consumable":
+            self._sync_quick_supplies_from_fighter()
+            kind, moved, msg = self.inventory.move_bag_consumable_to_quick(int(payload.get("idx", -1)))
+            if moved > 0:
+                f0 = self.engine.fighters[0]
+                f0.heal_charges = self.inventory.heal_pills
+                f0.grapple_charges = self.inventory.grapple_spools
+                self._tower_heals = self.inventory.heal_pills
+                self._tower_grapples = self.inventory.grapple_spools
+                self._tower_armor_powders = self.inventory.armor_powders
+                self._arena = self.engine.get_snapshot()
+                if self.tower_mode:
+                    self.showdown.tower_inventory_data = self.inventory.to_dict()
+                    self.showdown.save_progress()
+            if msg:
+                self._set_tower_notice(msg, 180)
+        elif act_name == "bag_drop_consumable":
+            st = self.inventory.drop_consumable_from_bag(int(payload.get("idx", -1)))
+            if st is not None:
+                kind = str(st.get("kind", "heal"))
+                cnt = int(st.get("count", 1) or 1)
+                lbl = CONSUMABLE_LABELS.get(kind, kind)
+                f0 = self.engine.fighters[0]
+                if kind in ("heal", "grapple"):
+                    self.engine.spawn_ground_drop(
+                        kind=kind, floor=f0.floor, x=f0.x + 34.0, y=f0.y,
+                        amount=cnt, label=f"{lbl}×{cnt}",
+                    )
+                self._set_tower_notice(f"已丢弃 {lbl} ×{cnt}", 150)
+                self._arena = self.engine.get_snapshot()
+                if self.tower_mode:
+                    self.showdown.tower_inventory_data = self.inventory.to_dict()
+                    self.showdown.save_progress()
         elif act_name == "start_showdown":
             self.start_showdown_mode()
         elif act_name == "open_duel_setup":
@@ -1091,13 +1402,47 @@ class GameApp:
     def step_frame(self, events: Optional[List[pygame.event.Event]] = None) -> ArenaSnapshot:
         if events is None:
             events = pygame.event.get()
+        if self._tower_notice_ticks > 0:
+            self._tower_notice_ticks -= 1
+            if self._tower_notice_ticks == 0:
+                self._tower_notice_msg = ""
+        self._sync_mouse_grab()
 
         # Non-combat menu / pause / backpack / Souljade screens
         if self.screen_state != ScreenState.IN_GAME:
+            # v7.0: Opening BACKPACK during LIVE combat does NOT pause — Boss keeps fighting!
+            live_bag = (
+                self.screen_state == ScreenState.BACKPACK
+                and (not self._arena.match_over)
+                and (not self.engine.loot_phase)
+                and (not self._tower_cleared_awaiting_exit)
+            )
+            bag_tick_events: List[CombatEvent] = []
+            if live_bag:
+                opp = self.current_opponent
+                ai_self, ai_seen, cur_a = self.engine.delay_buffer.get_perceived_pair(1, opp.delay_ticks)
+                cmd1_live = opp.act(ai_self, ai_seen, cur_a) if self._ready_ticks <= 0 else ActionCommand()
+                if self._ready_ticks > 0:
+                    self._ready_ticks -= 1
+                self._arena, bag_tick_events = self.engine.step(ActionCommand(), cmd1_live)
+                if bag_tick_events:
+                    self.sound.play_events(bag_tick_events)
+                    if isinstance(opp, Fair200msPPOAgent):
+                        opp.record_events(bag_tick_events, opp_id=0, ai_id=1)
+                self._sync_quick_supplies_from_fighter()
+                if self._arena.match_over:
+                    self.screen_state = ScreenState.IN_GAME
+                    self._sync_mouse_grab()
+                    waters, hazards = self.engine.get_active_terrain()
+                    self.renderer.render(self._arena, bag_tick_events, self._build_telemetry(), screen=self.screen, waters=waters, hazards=hazards)
+                    if not self.headless:
+                        pygame.display.flip()
+                    return self._arena
+
             if self.screen_state in (ScreenState.PAUSE, ScreenState.BACKPACK, ScreenState.LOOT_BOX, ScreenState.PORTAL_CONFIRM):
-                # Render paused arena underneath the translucent pause / backpack / loot overlay
+                # Render live/paused arena underneath the translucent overlay
                 waters, hazards = self.engine.get_active_terrain()
-                self.renderer.render(self._arena, [], self._build_telemetry(), screen=self.screen, waters=waters, hazards=hazards)
+                self.renderer.render(self._arena, bag_tick_events, self._build_telemetry(), screen=self.screen, waters=waters, hazards=hazards)
             self.screens.render(
                 self.screen,
                 self.screen_state,
@@ -1127,7 +1472,16 @@ class GameApp:
                     if self.screen_state == ScreenState.PORTAL_CONFIRM
                     else self._tower_loot_data
                 ),
+                armor_cur=self.engine.fighters[0].armor,
+                armor_max=self.engine.fighters[0].max_armor,
+                armor_powders=self.inventory.armor_powders if self.tower_mode else 0,
+                live_combat=live_bag,
+                backpack_notice=self._tower_notice_msg if self._tower_notice_ticks > 0 else "",
             )
+            # F11 fullscreen toggle also works inside menus!
+            for ev in events:
+                if ev.type == pygame.KEYDOWN and ev.key == pygame.K_F11:
+                    self._toggle_fullscreen()
             ma = self.screens.handle_events(
                 self.screen_state,
                 events,
@@ -1135,6 +1489,7 @@ class GameApp:
                 mouse_pos=None if not self.headless else None,
             )
             self._handle_menu_action(ma.action, ma.payload)
+            self._sync_mouse_grab()
             if not self.headless:
                 pygame.display.flip()
             return self._arena
@@ -1189,11 +1544,17 @@ class GameApp:
         if flags.quit:
             self._running = False
             return self._arena
+        if flags.toggle_fullscreen:
+            self._toggle_fullscreen()
+        if flags.use_armor_powder:
+            self._use_armor_powder()
         if flags.toggle_pause:
             self.screen_state = ScreenState.PAUSE
+            self._sync_mouse_grab()
             return self._arena
         if flags.toggle_backpack:
             self.screen_state = ScreenState.BACKPACK
+            self._sync_mouse_grab()
             return self._arena
         if flags.slot_key is not None and self.game_mode != GameMode.DUEL_1V1:
             self.swap_weapon_slot(flags.slot_key)
@@ -1251,36 +1612,53 @@ class GameApp:
                         self.engine._max_unlocked_floor = min(NUM_FLOORS - 1, cur_fl + 1)
                         b = self.engine.fighters[1]
                         dw, dr, dp, ds = roll_boss_loot(self.tower_floor)
+                        extra = roll_boss_extra_loot(self.tower_floor)
                         gained, leveled = self.showdown.award_battle_xp(
                             self.engine.stats, won=True, stage_idx=min(5, self.tower_floor - 1)
                         )
+                        xp_mult = float(extra.get("xp_mult", 1.0))
+                        if xp_mult > 1.0:
+                            bonus = int(gained * (xp_mult - 1.0))
+                            leveled += self.showdown.grant_bonus_xp(bonus)
+                            gained += bonus
                         jade_drop = self.showdown.roll_tower_jade_drop()
                         lb_snap = self.engine.spawn_ground_drop(
                             kind="loot_box", floor=b.floor, x=b.x, y=b.y,
-                            weapon_id=dw, rarity=dr, label="首领魂冢 · 舔包",
+                            weapon_id=dw, rarity=dr, label="十层大关魂冢" if extra["is_milestone"] else "首领魂冢 · 舔包",
                         )
                         self._tower_loot_drop_id = lb_snap.drop_id
                         self._tower_loot_data = {
                             "boss_name": self._current_tower_boss.boss_name if self._current_tower_boss else "首领",
                             "weapon_id": dw,
                             "rarity": dr,
+                            "armor_rarity": extra["armor_rarity"],
+                            "armor_taken": False,
+                            "armor_powders": int(extra["armor_powders"]),
+                            "is_milestone": bool(extra["is_milestone"]),
                             "jade_spec": jade_drop,
                             "pills": dp,
                             "spools": ds,
-                            "medkit_hp": 220,
+                            "medkit_hp": 320 if extra["is_milestone"] else 220,
                             "xp_gained": gained,
                             "leveled_up": leveled,
                             "taken": False,
                         }
-                        # Save cleared checkpoint right away (safe even if player closes window!)
-                        f0 = self.engine.fighters[0]
+                        # Mark cleared immediately so backtracking NEVER respawns this Boss!
+                        self._sync_quick_supplies_from_fighter()
+                        self._tower_cleared_floors.add(self.tower_floor)
+                        self._tower_frontier_floor = max(self._tower_frontier_floor, self.tower_floor + 1)
                         self.showdown.save_tower_checkpoint(
-                            next_floor=self.tower_floor + 1,
+                            next_floor=max(self.tower_floor + 1, self._tower_frontier_floor),
                             status="cleared",
-                            hp=max(1.0, f0.hp),
-                            heals=f0.heal_charges,
-                            grapples=f0.grapple_charges,
+                            hp=self._tower_hp,
+                            heals=self._tower_heals,
+                            grapples=self._tower_grapples,
                             inventory_dict=self.inventory.to_dict(),
+                            frontier_floor=self._tower_frontier_floor,
+                            cleared_floors=sorted(self._tower_cleared_floors),
+                            armor=self._tower_armor,
+                            armor_powders=self._tower_armor_powders,
+                            entry_snapshot=self._tower_entry_snapshot,
                         )
                         # Silent background boss counter-training (NO popup modal!)
                         opp = self.current_opponent
@@ -1322,7 +1700,8 @@ class GameApp:
                                 going_up = (pt.target_floor > f0.floor) or (f0.floor == 7 and self._tower_cleared_awaiting_exit)
                                 if going_up and not self._tower_cleared_awaiting_exit:
                                     continue
-                                if (not going_up) and self.tower_floor <= 1:
+                                if (not going_up) and self.tower_floor <= self._tower_min_backtrack_floor:
+                                    self._set_tower_notice("最多只可向前回退 1 层！", 150)
                                     continue
                                 if (pt.x - f0.x) ** 2 + (pt.y - f0.y) ** 2 <= (pt.radius + 28.0) ** 2:
                                     self._portal_target_delta = 1 if going_up else -1
@@ -1334,7 +1713,7 @@ class GameApp:
                     if tick_events:
                         self.sound.play_events(tick_events)
                         # In Tower mode, FLOOR_CHANGE is strictly mediated via PORTAL_CONFIRM (+1/-1);
-                        # ignore raw engine jumps so players can NEVER skip a Boss or go UP from a down portal!
+                        # ignore raw engine jumps so players can NEVER skip a Boss or backtrack > 1 floor!
                         if any(e.event_type == EventType.FLOOR_CHANGE and e.actor_id == 0 for e in tick_events):
                             f0 = self.engine.fighters[0]
                             parts = next(
@@ -1343,13 +1722,13 @@ class GameApp:
                             )
                             old_fl = int(parts[0]) if parts else f0.floor
                             delta = 1 if f0.floor > old_fl else -1
-                            if (delta > 0 and self._tower_cleared_awaiting_exit) or (delta < 0 and self.tower_floor > 1):
+                            if (delta > 0 and self._tower_cleared_awaiting_exit) or (delta < 0 and self.tower_floor > self._tower_min_backtrack_floor):
                                 self._portal_target_delta = delta
                                 self._claim_tower_loot()
-                                self._tower_hp = max(1.0, f0.hp)
-                                self._tower_heals = f0.heal_charges
-                                self._tower_grapples = f0.grapple_charges
+                                self._sync_quick_supplies_from_fighter()
                                 self.tower_floor = max(1, self.tower_floor + delta)
+                                if delta > 0:
+                                    self._tower_frontier_floor = max(self._tower_frontier_floor, self.tower_floor)
                                 self._load_tower_floor()
                                 return self._arena
                     telemetry = self._build_telemetry()
@@ -1415,15 +1794,20 @@ class GameApp:
                     self._defeat_xp_awarded = True
                     self.showdown.award_battle_xp(self.engine.stats, won=False, stage_idx=min(5, self.tower_floor - 1) if self.tower_mode else self.showdown.stage_idx)
                     if self.tower_mode:
-                        # Died on Floor X -> default next resume retries Floor X with fair full HP!
-                        self._tower_hp = self.showdown.player_level_max_hp
+                        # Died on Floor X -> retry restores EXACT per-floor entry snapshot (NO free full heal!)
+                        self._restore_tower_entry_snapshot(self.tower_floor)
                         self.showdown.save_tower_checkpoint(
                             next_floor=self.tower_floor,
                             status="dead",
-                            hp=self.showdown.player_level_max_hp,
-                            heals=max(2, self.engine.fighters[0].heal_charges),
-                            grapples=max(3, self.engine.fighters[0].grapple_charges),
+                            hp=self._tower_hp,
+                            heals=self._tower_heals,
+                            grapples=self._tower_grapples,
                             inventory_dict=self.inventory.to_dict(),
+                            frontier_floor=self._tower_frontier_floor,
+                            cleared_floors=sorted(self._tower_cleared_floors),
+                            armor=self._tower_armor,
+                            armor_powders=self._tower_armor_powders,
+                            entry_snapshot=self._tower_entry_snapshot,
                         )
                 elif self.game_mode == GameMode.SHOWDOWN_PVE and self._arena.match_winner == 0 and not self._defeat_xp_awarded:
                     # Final Stage 6 victory XP & save
@@ -1484,7 +1868,8 @@ class GameApp:
                             going_up = pt.target_floor > f0.floor
                             if going_up and not self._tower_cleared_awaiting_exit:
                                 continue
-                            if (not going_up) and self.tower_floor <= 1:
+                            if (not going_up) and self.tower_floor <= self._tower_min_backtrack_floor:
+                                self._set_tower_notice("最多只可向前回退 1 层！", 150)
                                 continue
                             if (pt.x - f0.x) ** 2 + (pt.y - f0.y) ** 2 <= (pt.radius + 28.0) ** 2:
                                 self._portal_target_delta = 1 if going_up else -1
@@ -1507,6 +1892,8 @@ class GameApp:
                         )
 
                 self._arena, tick_events = self.engine.step(cmd0, cmd1)
+                if self.tower_mode:
+                    self._sync_quick_supplies_from_fighter()
                 if tick_events:
                     self.sound.play_events(tick_events)
                     if isinstance(opp, Fair200msPPOAgent):
@@ -1536,6 +1923,10 @@ class GameApp:
                 self.step_frame()
                 self.clock.tick(TICK_RATE)
         finally:
+            try:
+                pygame.event.set_grab(False)
+            except pygame.error:
+                pass
             pygame.quit()
 
 

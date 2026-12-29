@@ -1410,6 +1410,7 @@ class InkRenderer:
             tower_mode=telemetry.tower_mode,
             tower_floor=telemetry.tower_floor,
             tower_cleared=telemetry.tower_cleared_awaiting_exit,
+            min_backtrack_floor=telemetry.tower_min_backtrack_floor,
         )
         if waters or hazards:
             self._draw_terrain_and_hazards(self.world, waters, hazards, cx, cy)
@@ -1549,6 +1550,7 @@ class InkRenderer:
         tower_mode: bool = False,
         tower_floor: int = 1,
         tower_cleared: bool = False,
+        min_backtrack_floor: int = 1,
     ) -> None:
         if not arena.multi_floor_enabled:
             return
@@ -1563,8 +1565,19 @@ class InkRenderer:
             non_adj = tower_mode and abs(p.target_floor - p1_floor) != 1
             treat_as_up = (p.target_floor > p1_floor) or (tower_mode and p1_floor == 7 and tower_cleared)
             up_locked = tower_mode and treat_as_up and (not tower_cleared)
-            down_locked = tower_mode and (not treat_as_up) and (tower_floor <= 1)
+            down_locked = tower_mode and (not treat_as_up) and (tower_floor <= max(1, min_backtrack_floor))
             is_locked = (p.target_floor > arena.max_unlocked_floor and not (tower_mode and p1_floor == 7 and tower_cleared)) or non_adj or up_locked or down_locked
+
+            def _portal_pill_rect(label: str, fsz: int = 11) -> pygame.Rect:
+                tw_local = get_font(fsz, "ui", True).size(label)[0] + 16
+                # Keep labels clear of the left HP/XP/Souljade HUD (y<=176) & right Boss Aegis HUD (y<=154)!
+                py_local = sy + rad + 16 if sy < 190 else sy - rad - 14
+                if sx < 410 or sx > WINDOW_WIDTH - 410:
+                    if py_local < 194:
+                        py_local = max(196, sy + rad + 18)
+                px_local = max(12, min(WINDOW_WIDTH - tw_local - 12, int(sx - tw_local // 2)))
+                return pygame.Rect(px_local, int(py_local - 10), tw_local, 21)
+
             if is_locked:
                 # Sealed bronze-iron gate for progressive Showdown/Tower floor locking
                 pygame.draw.circle(self.under, (26, 22, 24, 186), (int(sx), int(sy)), rad)
@@ -1576,13 +1589,14 @@ class InkRenderer:
                 pygame.draw.rect(self.under, (218, 168, 96, 245), (int(sx - 6), int(sy - 2), 12, 10), border_radius=2)
                 pygame.draw.arc(self.under, (218, 168, 96, 245), (int(sx - 5), int(sy - 9), 10, 10), 0, math.pi, 2)
                 if tower_mode:
-                    tag = "已是最底层" if down_locked else ("不可跨层跳转" if non_adj else f"击破首领开启 第{tower_floor + 1}层")
+                    if down_locked:
+                        tag = "已是最底层" if tower_floor <= 1 else "限退1层 · 不可再退"
+                    else:
+                        tag = "不可跨层跳转" if non_adj else f"击破首领开启 第{tower_floor + 1}层"
                 else:
                     tag = f"未解锁 · 第 {p.target_floor + 1} 关开启"
-                tw = get_font(11, "ui", True).size(tag)[0] + 14
-                pill_y = sy + rad + 16 if sy < 190 else sy - rad - 14
-                pr = pygame.Rect(int(sx - tw // 2), int(pill_y - 10), tw, 20)
-                pygame.draw.rect(surf, (18, 16, 20, 228), pr, border_radius=3)
+                pr = _portal_pill_rect(tag, 11)
+                pygame.draw.rect(surf, (18, 16, 20, 232), pr, border_radius=3)
                 pygame.draw.rect(surf, (164, 118, 76), pr, 1, border_radius=3)
                 self.text(surf, tag, 11, (238, 194, 138), pr.center, "center", "ui", True)
                 continue
@@ -1598,8 +1612,10 @@ class InkRenderer:
                 tag = f"[E] ↑ 前往第 {tower_floor + 1} 层" if treat_as_up else f"[E] ↓ 返回第 {max(1, tower_floor - 1)} 层"
             else:
                 tag = f"敌方在此 · {p.label}" if leads_to_opp else p.label
-            tag_y = sy + rad + 16 if sy < 140 else sy - rad - 10
-            self.text_outlined(surf, tag, 12, C["ink_dark"], C["obsidian"], (sx, tag_y), "center", "ui")
+            pr = _portal_pill_rect(tag, 12)
+            pygame.draw.rect(surf, (16, 18, 26, 228), pr, border_radius=4)
+            pygame.draw.rect(surf, col, pr, 1, border_radius=4)
+            self.text(surf, tag, 12, (250, 240, 214) if not leads_to_opp else (255, 206, 196), pr.center, "center", "ui", True)
 
     def _draw_terrain_and_hazards(
         self,
@@ -3435,7 +3451,7 @@ class InkRenderer:
         r = AI_DRAWER_TOGGLE_BTN
         pygame.draw.rect(out, C["vermilion"] if on else (18, 22, 30), r, border_radius=3)
         pygame.draw.rect(out, (246, 196, 152) if on else C["ink_light"], r, 1, border_radius=3)
-        lab = "[F2] 收起透视" if on else "[F2] AI透视"
+        lab = "[F2/I] 收起" if on else "[F2/I] AI透视"
         self.text(out, lab, 12, (252, 246, 236) if on else C["ink_dark"], r.center, "center", "ui", True)
 
     def _draw_arena_hud(self, out: pygame.Surface, arena: ArenaSnapshot, tel: TelemetrySnapshot, view_w: int) -> None:
@@ -3443,7 +3459,7 @@ class InkRenderer:
         compact = view_w < 1100
         pw = 276 if compact else 284
         left_x = 16
-        right_x = view_w - 16 - pw if compact else WINDOW_WIDTH - 132 - pw
+        right_x = view_w - 16 - pw if compact else WINDOW_WIDTH - 142 - pw
 
         for idx in (0, 1):
             f = arena.fighters[idx]
@@ -3485,11 +3501,29 @@ class InkRenderer:
                     if won:
                         self.text(out, "胜", 11, (252, 246, 236), r.center, "center", "brush", True)
 
-            bar = pygame.Rect(bar_x, 37, bar_w, 16)
+            if f.max_armor > 0.0:
+                ars = get_rarity_spec(f.armor_rarity if f.armor_rarity != "none" else "white")
+                arm_rect = pygame.Rect(bar_x, 32, bar_w, 6)
+                pygame.draw.rect(out, (20, 22, 30), arm_rect, border_radius=3)
+                af_arm = clamp(f.armor / max(1.0, f.max_armor))
+                aw_fill = int(arm_rect.w * af_arm)
+                if aw_fill > 0:
+                    fill_r = pygame.Rect(arm_rect.x if left else arm_rect.right - aw_fill, arm_rect.y, aw_fill, arm_rect.h)
+                    pygame.draw.rect(out, ars.color, fill_r, border_radius=3)
+                # Segmented ticks every 250 armor (Naraka-style armor plates!)
+                segs = max(1, int(round(f.max_armor / 250.0)))
+                for si in range(1, segs):
+                    sx_t = arm_rect.x + int(arm_rect.w * si / segs)
+                    pygame.draw.line(out, (12, 14, 20), (sx_t, arm_rect.y), (sx_t, arm_rect.bottom), 1)
+                pygame.draw.rect(out, (96, 102, 118), arm_rect, 1, border_radius=3)
+                bar = pygame.Rect(bar_x, 40, bar_w, 15)
+            else:
+                bar = pygame.Rect(bar_x, 37, bar_w, 16)
             hpf = f.hp / max(1.0, f.max_hp)
             hcol = mix(C["hp_red"], C["hp_green"], clamp((hpf - 0.15) / 0.5))
             self._draw_bar_dir(out, bar, hpf, hcol, left, trail=self.hp_trail[idx] / max(1.0, f.max_hp))
-            self.text(out, f"{int(max(0, f.hp))}", 11, (252, 248, 242),
+            hp_txt = f"{int(max(0, f.hp))}" + (f" (+{int(max(0, f.armor))}甲)" if f.max_armor > 0.0 else "")
+            self.text(out, hp_txt, 11, (252, 248, 242),
                       (bar.x + 8, bar.centery) if left else (bar.right - 8, bar.centery),
                       "midleft" if left else "midright", "ui", True)
             self._draw_bar_dir(out, pygame.Rect(x0, 58, w, 8), f.stamina / max(1.0, f.max_stamina), C["stamina_gold"], left)
@@ -3528,9 +3562,14 @@ class InkRenderer:
                     else:
                         pygame.draw.rect(out, (16, 18, 24), jr, border_radius=4)
                         pygame.draw.rect(out, (62, 66, 78), jr, 1, border_radius=4)
-                jp = pygame.Rect(plate_x + 156, jy + 2, 52, 18)
+                jp = pygame.Rect(plate_x + 156, jy + 2, 56, 18)
                 pygame.draw.rect(out, (14, 16, 24, 210), jp, border_radius=3)
                 self.text(out, f"魂玉 {len(tel.equipped_jade_ids)}/6", 10, C["ink_dark"], jp.center, "center", "ui", True)
+                if tel.tower_mode:
+                    ap_r = pygame.Rect(plate_x + 216, jy + 2, 72, 18)
+                    pygame.draw.rect(out, (20, 26, 36, 224), ap_r, border_radius=3)
+                    pygame.draw.rect(out, C["blue_focus"] if tel.armor_powders > 0 else (72, 76, 86), ap_r, 1, border_radius=3)
+                    self.text(out, f"[5] 粉×{tel.armor_powders}/4", 10, C["blue_tier2"] if tel.armor_powders > 0 else C["ink_mid"], ap_r.center, "center", "ui", True)
 
             if f.max_aegis > 0.0:
                 af = f.aegis / max(1.0, f.max_aegis)
@@ -3613,9 +3652,9 @@ class InkRenderer:
                 af_txt = f"词缀: {tel.tower_affix_label}"
                 aw = get_font(10, "ui", True).size(af_txt)[0] + 16
                 ar = pygame.Rect(cx - aw // 2, 100, aw, 18)
-                pygame.draw.rect(out, (66, 24, 24, 224), ar, border_radius=3)
-                pygame.draw.rect(out, C["vermilion"], ar, 1, border_radius=3)
-                self.text(out, af_txt, 10, (255, 214, 198), ar.center, "center", "ui", True)
+                pygame.draw.rect(out, (92, 54, 18, 232) if tel.tower_is_milestone else (66, 24, 24, 224), ar, border_radius=3)
+                pygame.draw.rect(out, C["ochre_gold"] if tel.tower_is_milestone else C["vermilion"], ar, 1, border_radius=3)
+                self.text(out, af_txt, 10, (255, 236, 178) if tel.tower_is_milestone else (255, 214, 198), ar.center, "center", "ui", True)
         else:
             fw, fgap = (34, 2) if NUM_FLOORS >= 8 else (42, 3)
             fx0 = cx - (NUM_FLOORS * fw + (NUM_FLOORS - 1) * fgap) // 2
@@ -3670,6 +3709,14 @@ class InkRenderer:
             pygame.draw.rect(out, C["vermilion"], srect, 1, border_radius=3)
             self.text(out, "观战模式 AI vs AI", 13, (252, 194, 178), (cx, sy), "center", "ui", True)
 
+        # Loud warning/pickup banner (e.g. consumable cap full!)
+        if tel.tower_notice_msg and not arena.match_over:
+            nw = min(view_w - 80, get_font(13, "ui", True).size(tel.tower_notice_msg)[0] + 28)
+            nr = pygame.Rect(cx - nw // 2, WINDOW_HEIGHT - 74, nw, 28)
+            pygame.draw.rect(out, (68, 22, 20, 238), nr, border_radius=4)
+            pygame.draw.rect(out, C["ochre_gold"], nr, 1, border_radius=4)
+            self.text(out, tel.tower_notice_msg, 13, (255, 228, 176), nr.center, "center", "ui", True)
+
         # Discreet bottom-left live input pill (hidden inside Dojo so the training bar owns bottom!)
         if not tel.spectator_mode and not arena.match_over and tel.game_mode != GameMode.DOJO_TUTORIAL:
             if tel.active_keys:
@@ -3679,7 +3726,7 @@ class InkRenderer:
                 pygame.draw.rect(out, C["vermilion"], pb, border_radius=3)
                 self.text(out, act_txt, 12, (252, 246, 236), pb.center, "center", "ui", True)
             else:
-                hint = "WASD 走位 · 左键 平击/蓝蓄 · 右键 纵击/重蓄 · 双键/X/中键 振刀 · 空格 闪避 · Q+左键 飞索 · E 拾取 · Tab 背包 · 1/2 切兵 · 4 凝血丸"
+                hint = "WASD 走位 · 左/右键 平/纵击 · 双键/X/中键 振刀 · 空格 闪避 · Q+左键 飞索 · E 拾取 · Tab 背包 · 4 凝血丸 · 5 护甲粉 · F2/I 透视 · F11 全屏"
                 self.text_outlined(out, hint, 11, (164, 158, 148), C["obsidian"], (16, WINDOW_HEIGHT - 20), "midleft", "ui", False)
 
     def _draw_bar_dir(self, out, rect, frac, color, left, trail=None) -> None:
